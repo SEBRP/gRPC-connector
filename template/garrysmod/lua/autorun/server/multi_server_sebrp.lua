@@ -1,0 +1,105 @@
+-- ─── Multi-Server Connector ────────────────────────────────────────────────
+require("sebrp_multiserver")
+
+if not MultiServer then
+    print("[MultiServer] ERROR: Failed to load binary module (sebrp_multiserver)")
+    return
+end
+
+print("[MultiServer] Binary module loaded successfully")
+
+-- ─── Configuration ───────────────────────────────────────────────────────────
+local DAEMON_ADDRESS = "127.0.0.1:50051"
+local SERVER_ID      = "{{SERVER_ID}}"
+local SERVER_TOKEN   = "change-me-" .. SERVER_ID .. "-token"
+local DISPLAY_NAME   = SERVER_ID .. " - Server"
+local MAX_PLAYERS    = 64
+
+-- ─── Connect on server start ─────────────────────────────────────────────────
+print("[MultiServer] Connecting to daemon at " .. DAEMON_ADDRESS .. " as '" .. SERVER_ID .. "'...")
+MultiServer.Connect(
+    DAEMON_ADDRESS,
+    SERVER_TOKEN,
+    SERVER_ID,
+    DISPLAY_NAME,
+    game.GetMap(),
+    engine.ActiveGamemode(),
+    MAX_PLAYERS
+)
+
+-- ─── Keep player count in sync ───────────────────────────────────────────────
+timer.Create("MultiServer_Heartbeat", 30, 0, function()
+    local count = player.GetCount()
+    MultiServer.UpdatePlayerCount(count)
+    print("[MultiServer] Heartbeat sent — player count: " .. count)
+end)
+
+-- ─── Lifecycle hooks ─────────────────────────────────────────────────────────
+hook.Add("MultiServer_Connected", "MultiServer_Log", function(session_id)
+    print("[MultiServer] ✓ Connected to daemon — session: " .. tostring(session_id))
+end)
+
+hook.Add("MultiServer_ConnectError", "MultiServer_Log", function(err)
+    print("[MultiServer] ✗ Connection error: " .. tostring(err))
+end)
+
+hook.Add("MultiServer_Disconnected", "MultiServer_Log", function()
+    print("[MultiServer] Disconnected from daemon")
+end)
+
+-- ─── Error reporting ──────────────────────────────────────────────────────────
+hook.Add("MultiServer_Error", "MultiServer_Log", function(context, message)
+    print("[MultiServer] ERROR [" .. tostring(context) .. "]: " .. tostring(message))
+end)
+
+-- ─── Server list response ─────────────────────────────────────────────────────
+hook.Add("MultiServer_ServerList", "MultiServer_Log", function(servers_json)
+    print("[MultiServer] Server list received: " .. tostring(servers_json))
+end)
+
+-- ─── Example: broadcast player join / leave events ────────────────────────────
+-- MultiServer.SendEvent(hookName, argsTable)
+-- All other servers will call hook.Run(hookName, sourceServerId, ...argsTable)
+
+hook.Add("PlayerInitialSpawn", "MultiServer_PlayerJoin", function(ply)
+    MultiServer.SendEvent("MultiServer_PlayerJoin", {
+        { steam_id = ply:SteamID64(), name = ply:Nick() },
+    })
+    print("[MultiServer] Broadcast MultiServer_PlayerJoin for " .. ply:Nick())
+end)
+
+hook.Add("PlayerDisconnected", "MultiServer_PlayerLeave", function(ply)
+    MultiServer.SendEvent("MultiServer_PlayerLeave", {
+        { steam_id = ply:SteamID64(), name = ply:Nick() },
+    })
+    print("[MultiServer] Broadcast MultiServer_PlayerLeave for " .. ply:Nick())
+end)
+
+hook.Add("PlayerSay", "MultiServer_Chat", function( sender, text, teamChat )
+    MultiServer.SendEvent("MultiServer_Chat", {
+        { steam_id = sender:SteamID64(), name = sender:Nick(), message = text, team_chat = teamChat },
+    })
+    print("[MultiServer] Broadcast MultiServer_Chat from " .. sender:Nick() .. ": " .. text)
+end)
+
+-- ─── Example: receiving cross-server events ───────────────────────────────────
+-- Any hook fired via MultiServer.SendEvent on another server arrives here as
+-- hook.Run(hookName, sourceServerId, argsTable)
+-- The hooks below show how to receive the player join/leave examples above.
+
+hook.Add("MultiServer_PlayerJoin", "MultiServer_Receive", function(source_id, data)
+    print("[MultiServer] Player joined on '" .. source_id .. "': " .. tostring(data.name))
+end)
+
+hook.Add("MultiServer_PlayerLeave", "MultiServer_Receive", function(source_id, data)
+    print("[MultiServer] Player left on '" .. source_id .. "': " .. tostring(data.name))
+end)
+
+-- ─── Network-wide player count (broadcast by daemon every 60 s) ───────────────
+hook.Add("MultiServer_NetworkCount", "MultiServer_Receive", function(total)
+    print("[MultiServer] Network player count: " .. tostring(total))
+end)
+
+hook.Add("MultiServer_Chat", "MultiServer_Receive", function(source_id, data)
+    print("[MultiServer] Chat message from '" .. source_id .. "' - [" .. tostring(data.steam_id) .. "] " .. tostring(data.name) .. ": " .. tostring(data.message))
+end)

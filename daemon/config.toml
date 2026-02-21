@@ -1,0 +1,17 @@
+# Daemon configuration
+
+[server]
+# Address the gRPC server binds to
+listen_addr = "0.0.0.0:50051"
+
+[auth]
+# Tokens that servers present to authenticate
+# Each entry is server_id = "token"
+[auth.tokens]
+main  = "change-me-main-token"
+event = "change-me-event-token"
+dev = "change-me-dev-token"
+
+[health]
+# Seconds before a server is considered dead if no heartbeat received
+heartbeat_timeout_secs = 30

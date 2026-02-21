@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package multiserver;
+
+import "google/protobuf/empty.proto";
+
+// ─── Core messages ────────────────────────────────────────
+
+message ServerInfo {
+  string server_id    = 1;
+  string display_name = 2;
+  string map          = 3;
+  string gamemode     = 4;
+  int32  player_count = 5;
+  int32  max_players  = 6;
+}
+
+// ─── Register ─────────────────────────────────────────────
+
+message RegisterRequest {
+  string     server_token = 1;
+  ServerInfo server_info  = 2;
+}
+
+message RegisterResponse {
+  string session_id    = 1;
+  bool   success       = 2;
+  string error_message = 3;
+}
+
+// ─── Unregister ───────────────────────────────────────────
+
+message UnregisterRequest {
+  string session_id = 1;
+}
+
+// ─── Heartbeat ────────────────────────────────────────────
+
+message HeartbeatRequest {
+  string     session_id  = 1;
+  ServerInfo server_info = 2;
+}
+
+message HeartbeatResponse {
+  bool acknowledged = 1;
+}
+
+// ─── Events ───────────────────────────────────────────────
+
+// A named hook event broadcast from one server to all others.
+message ServerEvent {
+  string source_server_id = 1; // set by daemon from the sender's session
+  string hook_name        = 2; // GMod hook name to fire on receivers
+  string args_json        = 3; // JSON array of hook arguments
+}
+
+message SendEventRequest {
+  string session_id = 1; // sender's session, used by daemon to exclude them
+  string hook_name  = 2;
+  string args_json  = 3;
+}
+
+// ─── Subscribe ────────────────────────────────────────────
+
+message SubscribeRequest {
+  string session_id = 1;
+}
+
+// ─── Query ────────────────────────────────────────────────
+
+message ServerListRequest {
+  string session_id = 1;
+}
+
+message ServerListResponse {
+  repeated ServerInfo servers = 1;
+}
+
+// ─── Service ──────────────────────────────────────────────
+
+service MultiServerService {
+  // Lifecycle
+  rpc Register   (RegisterRequest)   returns (RegisterResponse);
+  rpc Unregister (UnregisterRequest) returns (google.protobuf.Empty);
+
+  // Keep-alive
+  rpc Heartbeat  (HeartbeatRequest)  returns (HeartbeatResponse);
+
+  // Events — sender is excluded from fan-out
+  rpc SendEvent  (SendEventRequest)  returns (google.protobuf.Empty);
+  rpc Subscribe  (SubscribeRequest)  returns (stream ServerEvent);
+
+  // Query
+  rpc GetServerList (ServerListRequest) returns (ServerListResponse);
+}
