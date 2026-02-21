@@ -10,8 +10,8 @@ pub mod proto {
 
 use std::time::Duration;
 
-use anyhow::Result;
-use tonic::transport::Server;
+use anyhow::{Context, Result};
+use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tracing::{info, warn};
 
 use config::Config;
@@ -49,7 +49,6 @@ async fn main() -> Result<()> {
             loop {
                 interval.tick().await;
                 registry.broadcast_network_count();
-                info!("broadcast network player count");
             }
         });
     }
@@ -70,13 +69,32 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Load TLS materials before config is consumed by the service
+    let tls_cert = std::fs::read(&config.tls.cert_path)
+        .with_context(|| format!("reading TLS cert from {}", config.tls.cert_path))?;
+    let tls_key = std::fs::read(&config.tls.key_path)
+        .with_context(|| format!("reading TLS key from {}", config.tls.key_path))?;
+    let client_ca = std::fs::read(&config.tls.client_ca_path)
+        .with_context(|| format!("reading client CA cert from {}", config.tls.client_ca_path))?;
+
+    let tls_config = ServerTlsConfig::new()
+        .identity(Identity::from_pem(&tls_cert, &tls_key))
+        .client_ca_root(Certificate::from_pem(&client_ca));
+
+    info!(
+        cert = %config.tls.cert_path,
+        client_ca = %config.tls.client_ca_path,
+        "TLS (mTLS) configured"
+    );
+
     let service = MultiServerImpl {
         config,
         registry,
     };
 
-    // Start gRPC server
+    // Start gRPC server with mTLS
     Server::builder()
+        .tls_config(tls_config)?
         .add_service(MultiServerServiceServer::new(service))
         .serve(listen_addr)
         .await?;

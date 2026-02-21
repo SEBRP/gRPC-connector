@@ -12,12 +12,15 @@ use crate::client;
 pub enum Command {
     Connect {
         address: String,
-        server_token: String,
         server_id: String,
         display_name: String,
         map: String,
         gamemode: String,
         max_players: i32,
+        ca_cert_path: String,
+        cert_path: String,
+        key_path: String,
+        tls_server_name: String,
     },
     Disconnect,
     SendEvent {
@@ -127,23 +130,29 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
         match cmd {
             Command::Connect {
                 address,
-                server_token,
                 server_id,
                 display_name,
                 map,
                 gamemode,
                 max_players,
+                ca_cert_path,
+                cert_path,
+                key_path,
+                tls_server_name,
             } => {
                 println!("[MultiServer] Connecting to daemon at {}...", address);
                 let ok = state
                     .connect(
                         address,
-                        server_token,
                         server_id,
                         display_name,
                         map,
                         gamemode,
                         max_players,
+                        ca_cert_path,
+                        cert_path,
+                        key_path,
+                        tls_server_name,
                     )
                     .await;
                 if ok {

@@ -114,29 +114,15 @@ if %ERRORLEVEL% neq 0 (
 echo.
 echo       SteamCMD finished successfully.
 
-:: ── Step 3: Copy template files ─────────────────────────────
+:: ── Step 3: Copy template files via update_servers ──────────
 echo.
-echo [3/3] Copying template files...
+echo [3/4] Copying template files...
+call "%~dp0update_servers.bat"
 
-if "%HAS_TEMPLATE%"=="0" (
-    echo       [SKIP] No template folder found, skipping copy.
-    goto done
-)
-
-:: xcopy /E = subdirs, /I = treat dest as dir, /Y = overwrite without prompt
-:: /Q = quiet mode
-xcopy "%TEMPLATE_DIR%\*" "%SERVER_DIR%\" /E /I /Y /Q
-
-if %ERRORLEVEL% neq 0 (
-    echo [WARN] Some template files may not have copied correctly.
-    echo        xcopy exited with code %ERRORLEVEL%.
-) else (
-    echo       Template files copied successfully.
-)
-
+:: ── Step 4: Generate and deploy mTLS client certificate ──────
 echo.
-echo       Applying per-server configuration...
-call :apply_config "%SERVER_DIR%" "%SERVER_NAME%"
+echo [4/4] Generating mTLS client certificate for "%SERVER_NAME%"...
+bash "%~dp0gen_certs.sh" "%SERVER_NAME%" --deploy "%SERVER_DIR%"
 
 :done
 echo.
@@ -150,26 +136,7 @@ echo   1. Open %SERVER_DIR%\startup.bat
 echo   2. Set SV_HOSTNAME to your server name
 echo   3. Set SV_GSLT to your GSLT token (required^!^)
 echo   4. Adjust gamemode, map, maxplayers as needed
-echo   5. Update SERVER_TOKEN in garrysmod\lua\autorun\server\multi_server_sebrp.lua
-echo   6. Run startup.bat to launch the server
+echo   5. Run startup.bat to launch the server
 echo.
 pause
 exit /b 0
-
-:: ─── Replaces {{PLACEHOLDER}} tokens in the multiserver connector Lua ─────────
-:: Usage: call :apply_config "<server_dir>" "<server_name>"
-:apply_config
-set "_DIR=%~1"
-set "_NAME=%~2"
-set "_LUA=%_DIR%\garrysmod\lua\autorun\server\multi_server_sebrp.lua"
-if not exist "%_LUA%" (
-    echo       [SKIP] Multiserver lua not found, skipping config.
-    goto :eof
-)
-powershell -NoProfile -Command "$n='%_NAME%'; $f='%_LUA%'; $c=[IO.File]::ReadAllText($f); $c=$c -replace '\{\{SERVER_ID\}\}',$n -replace '\{\{SERVER_TOKEN\}\}',('change-me-'+$n+'-token') -replace '\{\{DISPLAY_NAME\}\}',([Globalization.CultureInfo]::CurrentCulture.TextInfo.ToTitleCase($n.ToLower() -replace '[_-]',' ')); [IO.File]::WriteAllText($f,$c)"
-if %ERRORLEVEL% neq 0 (
-    echo       [WARN] Placeholder substitution failed.
-) else (
-    echo       Server config applied: SERVER_ID=%_NAME%, DISPLAY_NAME auto-set.
-)
-goto :eof

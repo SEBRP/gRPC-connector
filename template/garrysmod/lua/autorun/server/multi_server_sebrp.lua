@@ -9,22 +9,32 @@ end
 print("[MultiServer] Binary module loaded successfully")
 
 -- ─── Configuration ───────────────────────────────────────────────────────────
-local DAEMON_ADDRESS = "127.0.0.1:50051"
-local SERVER_ID      = "{{SERVER_ID}}"
-local SERVER_TOKEN   = "change-me-" .. SERVER_ID .. "-token"
-local DISPLAY_NAME   = SERVER_ID .. " - Server"
-local MAX_PLAYERS    = 64
+local DAEMON_ADDRESS   = "127.0.0.1:50051"
+local SERVER_ID        = "{{SERVER_ID}}"
+local DISPLAY_NAME     = SERVER_ID .. " - Server"
+local MAX_PLAYERS      = 64
+
+-- Paths to the mTLS certificates (relative to the garrysmod/ folder)
+-- Generated with: bash gen_certs.sh <server_id> --deploy <server_dir>
+local CA_CERT_PATH     = "garrysmod/multiserver_ca.crt"
+local CLIENT_CERT_PATH = "garrysmod/multiserver_client.crt"
+local CLIENT_KEY_PATH  = "garrysmod/multiserver_client.key"
+-- Must match the CN in the daemon's server certificate (default: multiserver-daemon)
+local TLS_SERVER_NAME  = "multiserver-daemon"
 
 -- ─── Connect on server start ─────────────────────────────────────────────────
 print("[MultiServer] Connecting to daemon at " .. DAEMON_ADDRESS .. " as '" .. SERVER_ID .. "'...")
 MultiServer.Connect(
     DAEMON_ADDRESS,
-    SERVER_TOKEN,
     SERVER_ID,
     DISPLAY_NAME,
     game.GetMap(),
     engine.ActiveGamemode(),
-    MAX_PLAYERS
+    MAX_PLAYERS,
+    CA_CERT_PATH,
+    CLIENT_CERT_PATH,
+    CLIENT_KEY_PATH,
+    TLS_SERVER_NAME
 )
 
 -- ─── Keep player count in sync ───────────────────────────────────────────────

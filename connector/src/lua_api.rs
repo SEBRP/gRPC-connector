@@ -5,22 +5,28 @@ use crate::runtime::{self, Command, Response};
 
 #[lua_function]
 unsafe fn connect(lua: State) -> i32 {
-    let address = lua.check_string(1).to_string();
-    let server_token = lua.check_string(2).to_string();
-    let server_id = lua.check_string(3).to_string();
-    let display_name = lua.check_string(4).to_string();
-    let map = lua.check_string(5).to_string();
-    let gamemode = lua.check_string(6).to_string();
-    let max_players = lua.check_integer(7) as i32;
+    let address         = lua.check_string(1).to_string();
+    let server_id       = lua.check_string(2).to_string();
+    let display_name    = lua.check_string(3).to_string();
+    let map             = lua.check_string(4).to_string();
+    let gamemode        = lua.check_string(5).to_string();
+    let max_players     = lua.check_integer(6) as i32;
+    let ca_cert_path    = lua.check_string(7).to_string();
+    let cert_path       = lua.check_string(8).to_string();
+    let key_path        = lua.check_string(9).to_string();
+    let tls_server_name = lua.check_string(10).to_string();
 
     runtime::send_command(Command::Connect {
         address,
-        server_token,
         server_id,
         display_name,
         map,
         gamemode,
         max_players,
+        ca_cert_path,
+        cert_path,
+        key_path,
+        tls_server_name,
     });
 
     0

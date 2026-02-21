@@ -28,12 +28,15 @@ enum QueuedMessage {
 /// Parameters needed to re-establish a dropped connection.
 struct ConnectParams {
     address: String,
-    server_token: String,
     server_id: String,
     display_name: String,
     map: String,
     gamemode: String,
     max_players: i32,
+    ca_cert_path: String,
+    cert_path: String,
+    key_path: String,
+    tls_server_name: String,
 }
 
 /// Holds the gRPC connection state on the background thread.
@@ -79,44 +82,97 @@ impl ClientState {
     pub async fn connect(
         &mut self,
         address: String,
-        server_token: String,
         server_id: String,
         display_name: String,
         map: String,
         gamemode: String,
         max_players: i32,
+        ca_cert_path: String,
+        cert_path: String,
+        key_path: String,
+        tls_server_name: String,
     ) -> bool {
         // Store parameters for auto-reconnect
         self.last_connect_params = Some(ConnectParams {
             address: address.clone(),
-            server_token: server_token.clone(),
             server_id: server_id.clone(),
             display_name: display_name.clone(),
             map: map.clone(),
             gamemode: gamemode.clone(),
             max_players,
+            ca_cert_path: ca_cert_path.clone(),
+            cert_path: cert_path.clone(),
+            key_path: key_path.clone(),
+            tls_server_name: tls_server_name.clone(),
         });
         // Each call to connect() gets a fresh alive flag; tasks hold a clone
         // and do a CAS to fire exactly one Reconnect signal.
         let alive = Arc::new(AtomicBool::new(true));
         self.alive = alive.clone();
 
-        // Build the endpoint URL
-        let endpoint = if address.starts_with("http") {
+        // Build the endpoint URL — always HTTPS for TLS
+        let url = if address.starts_with("https") {
             address.clone()
         } else {
-            format!("http://{}", address)
+            format!("https://{}", address)
+        };
+
+        // Load TLS materials from disk
+        let ca_pem = match std::fs::read(&ca_cert_path) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("[MultiServer] Failed to read CA cert '{}': {e}", ca_cert_path);
+                let _ = self.resp_tx.send(Response::ConnectError {
+                    error: format!("CA cert read error: {e}"),
+                });
+                return false;
+            }
+        };
+        let cert_pem = match std::fs::read(&cert_path) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("[MultiServer] Failed to read client cert '{}': {e}", cert_path);
+                let _ = self.resp_tx.send(Response::ConnectError {
+                    error: format!("client cert read error: {e}"),
+                });
+                return false;
+            }
+        };
+        let key_pem = match std::fs::read(&key_path) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("[MultiServer] Failed to read client key '{}': {e}", key_path);
+                let _ = self.resp_tx.send(Response::ConnectError {
+                    error: format!("client key read error: {e}"),
+                });
+                return false;
+            }
+        };
+
+        let tls_config = tonic::transport::ClientTlsConfig::new()
+            .ca_certificate(tonic::transport::Certificate::from_pem(ca_pem))
+            .identity(tonic::transport::Identity::from_pem(cert_pem, key_pem))
+            .domain_name(tls_server_name.as_str());
+
+        let endpoint = match Channel::from_shared(url.clone())
+            .expect("invalid URI")
+            .tls_config(tls_config)
+        {
+            Ok(ep) => ep,
+            Err(e) => {
+                println!("[MultiServer] TLS config error: {e}");
+                let _ = self.resp_tx.send(Response::ConnectError {
+                    error: format!("TLS config error: {e}"),
+                });
+                return false;
+            }
         };
 
         // Connect transport
-        let channel = match Channel::from_shared(endpoint.clone())
-            .expect("invalid URI")
-            .connect()
-            .await
-        {
+        let channel = match endpoint.connect().await {
             Ok(ch) => ch,
             Err(e) => {
-                println!("[MultiServer] Failed to reach daemon at {endpoint}: {e}");
+                println!("[MultiServer] Failed to reach daemon at {url}: {e}");
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("transport error: {e}"),
                 });
@@ -135,10 +191,9 @@ impl ClientState {
             max_players,
         };
 
-        // Register
+        // Register (identity verified via mTLS client certificate)
         let resp = match client
             .register(RegisterRequest {
-                server_token,
                 server_info: Some(info.clone()),
             })
             .await
@@ -449,12 +504,15 @@ impl ClientState {
             self.session_id = None;
             self.connect(
                 params.address,
-                params.server_token,
                 params.server_id,
                 params.display_name,
                 params.map,
                 params.gamemode,
                 params.max_players,
+                params.ca_cert_path,
+                params.cert_path,
+                params.key_path,
+                params.tls_server_name,
             )
             .await
         } else {
