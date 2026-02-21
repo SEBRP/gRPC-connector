@@ -1,11 +1,10 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::collections::HashMap;
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
     pub server: ServerConfig,
-    pub auth: AuthConfig,
+    pub tls: TlsConfig,
     pub health: HealthConfig,
 }
 
@@ -15,9 +14,13 @@ pub struct ServerConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-pub struct AuthConfig {
-    /// Map of server_id → token
-    pub tokens: HashMap<String, String>,
+pub struct TlsConfig {
+    /// Path to the daemon's TLS server certificate (PEM)
+    pub cert_path: String,
+    /// Path to the daemon's TLS private key (PEM)
+    pub key_path: String,
+    /// Path to the CA certificate used to verify game server client certificates (PEM)
+    pub client_ca_path: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -33,13 +36,5 @@ impl Config {
             toml::from_str(&content).with_context(|| "parsing config TOML")?;
         Ok(config)
     }
-
-    /// Validate a server_token and return the associated server_id if valid.
-    pub fn validate_token(&self, server_id: &str, token: &str) -> bool {
-        self.auth
-            .tokens
-            .get(server_id)
-            .map(|expected| expected == token)
-            .unwrap_or(false)
-    }
 }
+

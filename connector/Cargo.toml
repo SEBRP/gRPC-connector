@@ -22,7 +22,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 gmod       = { version = "*", default-features = false }
-tonic      = { version = "0.12", features = ["transport", "codegen", "prost"], default-features = false }
+tonic      = { version = "0.12", features = ["transport", "tls", "codegen", "prost"], default-features = false }
 prost      = "0.13"
 prost-types = "0.13"
 tokio      = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

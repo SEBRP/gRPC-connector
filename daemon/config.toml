@@ -4,13 +4,14 @@
 # Address the gRPC server binds to
 listen_addr = "0.0.0.0:50051"
 
-[auth]
-# Tokens that servers present to authenticate
-# Each entry is server_id = "token"
-[auth.tokens]
-main  = "change-me-main-token"
-event = "change-me-event-token"
-dev = "change-me-dev-token"
+[tls]
+# Path to the daemon's TLS server certificate (PEM)
+cert_path = "certs/server.crt"
+# Path to the daemon's TLS private key (PEM)
+key_path = "certs/server.key"
+# Path to the CA certificate used to verify connecting game server client certificates (PEM)
+# Generate all certificates with: bash gen_certs.sh
+client_ca_path = "certs/ca.crt"
 
 [health]
 # Seconds before a server is considered dead if no heartbeat received

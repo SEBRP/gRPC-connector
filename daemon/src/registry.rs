@@ -1,7 +1,9 @@
 use dashmap::DashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Instant;
 use tokio::sync::broadcast;
+use tracing::info;
 
 use crate::proto;
 
@@ -48,6 +50,8 @@ pub struct Registry {
     servers: Arc<DashMap<String, ConnectedServer>>,
     /// Broadcast channel for fan-out of events to subscribers
     event_tx: broadcast::Sender<proto::ServerEvent>,
+    /// Last total player count that was broadcast (-1 = never broadcast)
+    last_network_count: Arc<AtomicI32>,
 }
 
 impl Registry {
@@ -56,6 +60,7 @@ impl Registry {
         Self {
             servers: Arc::new(DashMap::new()),
             event_tx,
+            last_network_count: Arc::new(AtomicI32::new(-1)),
         }
     }
 
@@ -128,8 +133,23 @@ impl Registry {
 
     /// Sum the player counts of all connected servers and broadcast the total
     /// as a `__MultiServer_NetworkCount` internal event.
+    ///
+    /// The broadcast is skipped if fewer than 2 servers are connected, or if
+    /// the total has not changed since the last time it was broadcast.
     pub fn broadcast_network_count(&self) {
+        let server_count = self.servers.len();
+        if server_count < 2 {
+            return;
+        }
+
         let total: i32 = self.servers.iter().map(|e| e.value().player_count).sum();
+        let last = self.last_network_count.load(Ordering::Relaxed);
+        if total == last {
+            return;
+        }
+
+        info!("Player Count in this network: {} ({} servers)", total, server_count);
+        self.last_network_count.store(total, Ordering::Relaxed);
         let event = proto::ServerEvent {
             source_server_id: "daemon".into(),
             hook_name: "__MultiServer_NetworkCount".into(),

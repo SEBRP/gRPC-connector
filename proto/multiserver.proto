@@ -18,8 +18,8 @@ message ServerInfo {
 // ─── Register ─────────────────────────────────────────────
 
 message RegisterRequest {
-  string     server_token = 1;
-  ServerInfo server_info  = 2;
+  // server_token removed — authentication is done via mTLS client certificate (CN = server_id)
+  ServerInfo server_info = 2;
 }
 
 message RegisterResponse {

@@ -32,6 +32,8 @@ impl MultiServerService for MultiServerImpl {
         request: Request<RegisterRequest>,
     ) -> Result<Response<RegisterResponse>, Status> {
         let peer = request.remote_addr().map(|a| a.to_string()).unwrap_or_else(|| "unknown".into());
+        // Verify the client certificate CN before consuming the request
+        let cert_cn = auth::extract_cert_cn(&request)?;
         let req = request.into_inner();
         let info = req
             .server_info
@@ -47,7 +49,13 @@ impl MultiServerService for MultiServerImpl {
             "register request received"
         );
 
-        auth::validate_register_token(&self.config, &info.server_id, &req.server_token)?;
+        // The certificate CN must match the claimed server_id
+        if cert_cn != info.server_id {
+            return Err(Status::permission_denied(format!(
+                "certificate CN '{}' does not match claimed server_id '{}'",
+                cert_cn, info.server_id
+            )));
+        }
 
         let session_id = Uuid::new_v4().to_string();
         self.registry
