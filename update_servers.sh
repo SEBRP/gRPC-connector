@@ -17,7 +17,7 @@ for SERVER_DIR in "$SERVERS_DIR"/*/; do
     LUA="$SERVER_DIR/garrysmod/lua/autorun/server/multi_server_sebrp.lua"
 
     echo "[$SERVER_ID] Copying template files..."
-    cp -r "$TEMPLATE_DIR/." "$SERVER_DIR"
+    cp -r "$TEMPLATE_DIR/." "$SERVER_DIR" || echo "[$SERVER_ID] [WARN] Some files could not be copied (they may be in use by a running server)."
 
     if [[ ! -f "$LUA" ]]; then
         echo "[$SERVER_ID] Skipping config (multiserver lua not found)."
