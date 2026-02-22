@@ -1,0 +1,207 @@
+name: Build & Release
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v0.0.0-dev'
+  push:
+    tags:
+      - 'v*.*.*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ---------------------------------------------------------------------------
+  #  Connector — Linux (32-bit & 64-bit)
+  # ---------------------------------------------------------------------------
+  build_connector_linux:
+    name: Connector (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: i686-unknown-linux-gnu,x86_64-unknown-linux-gnu
+
+      - name: Build 32-bit
+        run: cd connector && cargo build --release --target i686-unknown-linux-gnu
+
+      - name: Build 64-bit
+        run: cd connector && cargo build --release --target x86_64-unknown-linux-gnu
+
+      - name: Strip debug symbols
+        run: |
+          strip connector/target/i686-unknown-linux-gnu/release/libgmsv_sebrp_multiserver.so
+          strip connector/target/x86_64-unknown-linux-gnu/release/libgmsv_sebrp_multiserver.so
+
+      - name: Rename binaries
+        run: |
+          mv connector/target/i686-unknown-linux-gnu/release/libgmsv_sebrp_multiserver.so \
+             connector/target/i686-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux.dll
+          mv connector/target/x86_64-unknown-linux-gnu/release/libgmsv_sebrp_multiserver.so \
+             connector/target/x86_64-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux64.dll
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: |
+            connector/target/i686-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux.dll
+            connector/target/x86_64-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux64.dll
+
+  # ---------------------------------------------------------------------------
+  #  Connector — Windows (32-bit & 64-bit)
+  # ---------------------------------------------------------------------------
+  build_connector_windows:
+    name: Connector (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: i686-pc-windows-msvc,x86_64-pc-windows-msvc
+
+      - name: Build 64-bit
+        run: cd connector && cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build 32-bit
+        run: cd connector && cargo build --release --target i686-pc-windows-msvc
+
+      - name: Rename binaries
+        shell: bash
+        run: |
+          mv connector/target/x86_64-pc-windows-msvc/release/gmsv_sebrp_multiserver.dll \
+             connector/target/x86_64-pc-windows-msvc/release/gmsv_sebrp_multiserver_win64.dll
+          mv connector/target/i686-pc-windows-msvc/release/gmsv_sebrp_multiserver.dll \
+             connector/target/i686-pc-windows-msvc/release/gmsv_sebrp_multiserver_win32.dll
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: |
+            connector/target/x86_64-pc-windows-msvc/release/gmsv_sebrp_multiserver_win64.dll
+            connector/target/i686-pc-windows-msvc/release/gmsv_sebrp_multiserver_win32.dll
+
+  # ---------------------------------------------------------------------------
+  #  Daemon — Docker image
+  # ---------------------------------------------------------------------------
+  build_daemon_docker:
+    name: Daemon (Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        # Build context is the workspace root so the Dockerfile can reach proto/
+        run: docker build -f daemon/Dockerfile -t multiserver-daemon:latest .
+
+      - name: Save Docker image as tarball
+        run: docker save multiserver-daemon:latest | gzip > multiserver-daemon.tar.gz
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          body: |
+            ## � Certificate Setup (`gen_certs.sh`)
+
+            Download `gen_certs.sh` from this release and run it with `bash` (requires `openssl` in PATH).
+
+            ### Generate the CA and daemon server cert (run once)
+            ```bash
+            bash gen_certs.sh
+            ```
+            This creates a `daemon/certs/` folder with:
+            - `ca.crt` / `ca.key` — your certificate authority ⚠️ keep `ca.key` secret
+            - `server.crt` / `server.key` — the daemon's TLS identity
+
+            ### Onboard a game server
+            ```bash
+            bash gen_certs.sh <server_id>
+            ```
+            Generates `daemon/certs/servers/<server_id>.crt` and `.key`, signed by the CA.
+            Then copy these three files to the game server's `garrysmod/` directory:
+            ```
+            daemon/certs/ca.crt              → garrysmod/multiserver_ca.crt
+            daemon/certs/servers/<id>.crt    → garrysmod/multiserver_client.crt
+            daemon/certs/servers/<id>.key    → garrysmod/multiserver_client.key  ⚠️ keep secret
+            ```
+            Or let the script deploy automatically to a local server directory:
+            ```bash
+            bash gen_certs.sh <server_id> --deploy <path/to/server>
+            ```
+
+            ---
+
+            ## 🐳 Running the Daemon
+
+            ### 1 — Load the image
+            ```bash
+            curl -fL https://github.com/${{ github.repository }}/releases/download/${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}/multiserver-daemon.tar.gz \
+              | docker load
+            ```
+
+            ### 2 — Prepare a working directory
+            Create a folder on the host (e.g. `~/multiserver-daemon/`) with:
+
+            **`certs/`** — copy the daemon certs generated above:
+            ```
+            daemon/certs/ca.crt       → certs/ca.crt
+            daemon/certs/server.crt   → certs/server.crt
+            daemon/certs/server.key   → certs/server.key  ⚠️ keep secret
+            ```
+
+            **`config.toml`**
+            ```toml
+            [server]
+            listen_addr = "0.0.0.0:50051"
+
+            [tls]
+            cert_path      = "/app/certs/server.crt"
+            key_path       = "/app/certs/server.key"
+            client_ca_path = "/app/certs/ca.crt"
+
+            [health]
+            heartbeat_timeout_secs = 30
+            ```
+
+            ### 3 — Run the container
+            From the directory containing `config.toml` and `certs/`:
+            ```bash
+            docker run -d \
+              --name multiserver-daemon \
+              --restart unless-stopped \
+              -p 50051:50051 \
+              -v "$PWD/certs:/app/certs:ro" \
+              -v "$PWD/config.toml:/app/config.toml:ro" \
+              multiserver-daemon:latest
+            ```
+
+            ### Updating to a newer release
+            ```bash
+            docker stop multiserver-daemon && docker rm multiserver-daemon
+            curl -fL https://github.com/${{ github.repository }}/releases/download/<new-tag>/multiserver-daemon.tar.gz \
+              | docker load
+            # then re-run the docker run command above
+            ```
+          files: |
+            multiserver-daemon.tar.gz
+            gen_certs.sh

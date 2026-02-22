@@ -97,11 +97,11 @@ if "%IS_UPDATE%"=="1" (
 echo       This may take a while depending on your connection.
 echo.
 
-"%STEAMCMD%" ^
-    +login anonymous ^
-    +force_install_dir "%SERVER_DIR%" ^
-    +app_update %GMOD_APP_ID% validate ^
-    +quit
+::"%STEAMCMD%" ^
+::    +login anonymous ^
+::    +force_install_dir "%SERVER_DIR%" ^
+::    +app_update %GMOD_APP_ID% validate ^
+::    +quit
 
 if %ERRORLEVEL% neq 0 (
     echo.
@@ -122,7 +122,10 @@ call "%~dp0update_servers.bat"
 :: ── Step 4: Generate and deploy mTLS client certificate ──────
 echo.
 echo [4/4] Generating mTLS client certificate for "%SERVER_NAME%"...
-bash "%~dp0gen_certs.sh" "%SERVER_NAME%" --deploy "%SERVER_DIR%"
+:: pushd to workspace root, then pass a plain relative path — no conversion needed
+pushd "%~dp0"
+bash "./gen_certs.sh" "%SERVER_NAME%" --deploy "servers/%SERVER_NAME%"
+popd
 
 :done
 echo.
