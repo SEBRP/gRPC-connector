@@ -7,12 +7,13 @@ import "google/protobuf/empty.proto";
 // ─── Core messages ────────────────────────────────────────
 
 message ServerInfo {
-  string server_id    = 1;
-  string display_name = 2;
-  string map          = 3;
-  string gamemode     = 4;
-  int32  player_count = 5;
-  int32  max_players  = 6;
+  string server_id      = 1;
+  string server_address = 2;
+  string map            = 3;
+  string gamemode       = 4;
+  int32  player_count   = 5;
+  int32  max_players    = 6;
+  string hostname       = 7;
 }
 
 // ─── Register ─────────────────────────────────────────────

@@ -4,6 +4,7 @@ use std::thread;
 use tokio::runtime::Runtime;
 
 use crate::client;
+use crate::output;
 
 // ─── Command / Response types ────────────────────────────
 
@@ -13,7 +14,8 @@ pub enum Command {
     Connect {
         address: String,
         server_id: String,
-        display_name: String,
+        server_address: String,
+        hostname: String,
         map: String,
         gamemode: String,
         max_players: i32,
@@ -65,7 +67,8 @@ pub enum Response {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ServerEntry {
     pub server_id: String,
-    pub display_name: String,
+    pub server_address: String,
+    pub hostname: String,
     pub map: String,
     pub gamemode: String,
     pub player_count: i32,
@@ -131,7 +134,8 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
             Command::Connect {
                 address,
                 server_id,
-                display_name,
+                server_address,
+                hostname,
                 map,
                 gamemode,
                 max_players,
@@ -140,12 +144,13 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
                 key_path,
                 tls_server_name,
             } => {
-                println!("[MultiServer] Connecting to daemon at {}...", address);
+                output::info(&format!("Connecting to daemon at {address}..."));
                 let ok = state
                     .connect(
                         address,
                         server_id,
-                        display_name,
+                        server_address,
+                        hostname,
                         map,
                         gamemode,
                         max_players,
@@ -156,7 +161,7 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
                     )
                     .await;
                 if ok {
-                    println!("[MultiServer] Connected successfully.");
+                    output::info("Connected successfully.");
                 } else {
                     // connect() already printed the specific error; schedule a retry
                     send_command(Command::Reconnect);
@@ -179,15 +184,15 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
             }
             Command::Reconnect => {
                 if state.has_connect_params() {
-                    println!("[MultiServer] Connection lost — retrying in 15 seconds...");
+                    output::info("Connection lost — retrying in 15 seconds...");
                     let _ = resp_tx.send(Response::Error {
                         context: "health_check".into(),
                         message: "Connection lost — reconnecting in 15 seconds".into(),
                     });
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                    println!("[MultiServer] Attempting to reconnect...");
+                    output::info("Attempting to reconnect...");
                     if state.reconnect().await {
-                        println!("[MultiServer] Reconnect successful.");
+                        output::info("Reconnect successful.");
                     } else {
                         // Still unreachable — queue another attempt
                         send_command(Command::Reconnect);

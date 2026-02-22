@@ -4,10 +4,10 @@
 
 - Refactor the VibeCoded connector & daemon
 - Add an Clientside Module which connects with the daemon ( + new events for clients connecting as client directly to the daemon)
-- Add Terminal UI or an Web Page to the daemon? (Ratatui / Axum or something)
 - Polish the template Code parts
 - Create one CA for SEBRP which is used for everything then
 - Check where the private Keys of the Servers are put (certs dir of daemon + server itself??)
+- Crash on Map Change ? Debuggen
 
 ### FastDL
 
@@ -18,3 +18,5 @@
 ### Sprechfunk
 
 - Sprechfunk Multiserver mit Modul oder mit TS Integration?
+- [Chat Recorder](https://github.com/luttje/gmod-voice-chat-recorder)
+- [gm 8 Bit](https://github.com/Meachamp/gm_8bit/)

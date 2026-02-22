@@ -40,13 +40,8 @@ impl MultiServerService for MultiServerImpl {
             .ok_or_else(|| Status::invalid_argument("server_info is required"))?;
 
         info!(
-            peer = %peer,
-            server_id = %info.server_id,
-            display_name = %info.display_name,
-            map = %info.map,
-            gamemode = %info.gamemode,
-            max_players = info.max_players,
-            "register request received"
+            "Register request for {} : {} - ({}) [{}, {}, {}] via {}",
+            info.server_id, info.server_address, info.hostname, info.map, info.gamemode, info.max_players, peer
         );
 
         // The certificate CN must match the claimed server_id
@@ -61,12 +56,8 @@ impl MultiServerService for MultiServerImpl {
         self.registry
             .register(session_id.clone(), info.server_id.clone(), &info);
 
-        info!(
-            server_id = %info.server_id,
-            session_id = %session_id,
-            peer = %peer,
-            "server registered successfully"
-        );
+        let label = self.registry.label_for_session(&session_id);
+        info!("{label} registered from {peer}");
 
         // Notify all connected servers about the updated server list
         self.registry.broadcast_server_list_update(&info.server_id);
@@ -85,11 +76,12 @@ impl MultiServerService for MultiServerImpl {
         request: Request<UnregisterRequest>,
     ) -> Result<Response<()>, Status> {
         let session_id = request.into_inner().session_id;
-        info!(session_id = %session_id, "unregister request received");
+        let label = self.registry.label_for_session(&session_id);
+        info!("{label} — unregister request received");
         if self.registry.unregister(&session_id) {
-            info!(session_id = %session_id, "server unregistered successfully");
+            info!("{label} — unregistered successfully");
         } else {
-            warn!(session_id = %session_id, "unregister for unknown session — ignoring");
+            warn!("{label} — unregister for unknown session, ignoring");
         }
         Ok(Response::new(()))
     }
@@ -111,16 +103,13 @@ impl MultiServerService for MultiServerImpl {
             .ok_or_else(|| Status::invalid_argument("server_info is required"))?;
 
         debug!(
-            session_id = %req.session_id,
-            map = %info.map,
-            player_count = info.player_count,
-            max_players = info.max_players,
-            "heartbeat received"
+            "heartbeat from {} ({}) map={} players={}/{}",
+            info.hostname, info.server_address, info.map, info.player_count, info.max_players
         );
 
         let ack = self.registry.heartbeat(&req.session_id, &info);
         if !ack {
-            warn!(session_id = %req.session_id, "heartbeat for unknown session");
+            warn!("heartbeat for unknown session {}", req.session_id);
         }
         Ok(Response::new(HeartbeatResponse {
             acknowledged: ack,
@@ -139,22 +128,16 @@ impl MultiServerService for MultiServerImpl {
             &self.registry,
         )?;
 
-        info!(
-            session_id = %req.session_id,
-            hook_name = %req.hook_name,
-            args = %req.args_json,
-            "send_event received"
-        );
+        let label = self.registry.label_for_session(&req.session_id);
 
         let receivers = self.registry.broadcast_event(
             &req.session_id,
             req.hook_name.clone(),
-            req.args_json,
+            req.args_json.clone(),
         );
         info!(
-            hook_name = %req.hook_name,
-            receivers,
-            "event broadcast to {} receiver(s)", receivers
+            "{label} broadcast '{}' to {} receiver(s) — args: {}",
+            req.hook_name, receivers, req.args_json
         );
         Ok(Response::new(()))
     }
@@ -174,10 +157,8 @@ impl MultiServerService for MultiServerImpl {
             &self.registry,
         )?;
 
-        info!(
-            session_id = %req.session_id,
-            "new subscriber opened stream"
-        );
+        let label = self.registry.label_for_session(&req.session_id);
+        info!("Started Listening - {label}");
 
         let rx = self.registry.subscribe();
         let session_id = req.session_id.clone();
@@ -196,10 +177,8 @@ impl MultiServerService for MultiServerImpl {
                         return None;
                     }
                     debug!(
-                        subscriber = %session_id,
-                        source = %event.source_server_id,
-                        hook = %event.hook_name,
-                        "dispatching event to subscriber"
+                        "dispatching '{}' from {} to subscriber {session_id}",
+                        event.hook_name, event.source_server_id
                     );
                     Some(Ok(event))
                 }
@@ -217,12 +196,13 @@ impl MultiServerService for MultiServerImpl {
             let args_json = serde_json::to_string(&servers
                 .iter()
                 .map(|s| serde_json::json!({
-                    "server_id":    s.server_id,
-                    "display_name": s.display_name,
-                    "map":          s.map,
-                    "gamemode":     s.gamemode,
-                    "player_count": s.player_count,
-                    "max_players":  s.max_players,
+                    "server_id":      s.server_id,
+                    "server_address": s.server_address,
+                    "hostname":       s.hostname,
+                    "map":            s.map,
+                    "gamemode":       s.gamemode,
+                    "player_count":   s.player_count,
+                    "max_players":    s.max_players,
                 }))
                 .collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
             ServerEvent {
@@ -248,19 +228,13 @@ impl MultiServerService for MultiServerImpl {
             &self.registry,
         )?;
 
+        let label = self.registry.label_for_session(&req.session_id);
         let servers = self.registry.list_servers();
-        info!(
-            session_id = %req.session_id,
-            count = servers.len(),
-            "server list requested"
-        );
+        info!("{label} requested server list ({} servers)", servers.len());
         for s in &servers {
             debug!(
-                server_id = %s.server_id,
-                display_name = %s.display_name,
-                map = %s.map,
-                players = "{}/{}", s.player_count, s.max_players,
-                "  └─ server entry"
+                "  └─ {} ({}) [id: {}] map={} players={}/{}",
+                s.hostname, s.server_address, s.server_id, s.map, s.player_count, s.max_players
             );
         }
         Ok(Response::new(ServerListResponse { servers }))
