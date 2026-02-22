@@ -4,6 +4,7 @@ use std::sync::{Arc, atomic::{AtomicBool, AtomicI32, Ordering}};
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
 
+use crate::output;
 use crate::proto::{
     multi_server_service_client::MultiServerServiceClient,
     RegisterRequest, SendEventRequest, ServerInfo,
@@ -29,7 +30,8 @@ enum QueuedMessage {
 struct ConnectParams {
     address: String,
     server_id: String,
-    display_name: String,
+    server_address: String,
+    hostname: String,
     map: String,
     gamemode: String,
     max_players: i32,
@@ -39,7 +41,6 @@ struct ConnectParams {
     tls_server_name: String,
 }
 
-/// Holds the gRPC connection state on the background thread.
 pub struct ClientState {
     resp_tx: Sender<Response>,
     client: Option<MultiServerServiceClient<Channel>>,
@@ -49,14 +50,9 @@ pub struct ClientState {
     heartbeat_handle: Option<JoinHandle<()>>,
     last_connect_params: Option<ConnectParams>,
     /// Set to `true` for the duration of a live connection. Tasks do a CAS
-    /// (true → false) to claim the right to fire exactly one reconnect signal.
     alive: Arc<AtomicBool>,
-    /// Live player count shared with the heartbeat task so it always sends the
-    /// current value rather than the snapshot captured at connect time.
     player_count: Arc<AtomicI32>,
-    /// Messages buffered while the connection is down, drained on reconnect.
     offline_queue: VecDeque<QueuedMessage>,
-    /// Latest player-count update received while offline; applied on reconnect.
     pending_player_count: Option<i32>,
 }
 
@@ -83,7 +79,8 @@ impl ClientState {
         &mut self,
         address: String,
         server_id: String,
-        display_name: String,
+        server_address: String,
+        hostname: String,
         map: String,
         gamemode: String,
         max_players: i32,
@@ -96,7 +93,8 @@ impl ClientState {
         self.last_connect_params = Some(ConnectParams {
             address: address.clone(),
             server_id: server_id.clone(),
-            display_name: display_name.clone(),
+            server_address: server_address.clone(),
+            hostname: hostname.clone(),
             map: map.clone(),
             gamemode: gamemode.clone(),
             max_players,
@@ -121,7 +119,7 @@ impl ClientState {
         let ca_pem = match std::fs::read(&ca_cert_path) {
             Ok(b) => b,
             Err(e) => {
-                println!("[MultiServer] Failed to read CA cert '{}': {e}", ca_cert_path);
+                output::connect_error(&format!("Failed to read CA cert '{ca_cert_path}': {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("CA cert read error: {e}"),
                 });
@@ -131,7 +129,7 @@ impl ClientState {
         let cert_pem = match std::fs::read(&cert_path) {
             Ok(b) => b,
             Err(e) => {
-                println!("[MultiServer] Failed to read client cert '{}': {e}", cert_path);
+                output::connect_error(&format!("Failed to read client cert '{cert_path}': {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("client cert read error: {e}"),
                 });
@@ -141,7 +139,7 @@ impl ClientState {
         let key_pem = match std::fs::read(&key_path) {
             Ok(b) => b,
             Err(e) => {
-                println!("[MultiServer] Failed to read client key '{}': {e}", key_path);
+                output::connect_error(&format!("Failed to read client key '{key_path}': {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("client key read error: {e}"),
                 });
@@ -160,7 +158,7 @@ impl ClientState {
         {
             Ok(ep) => ep,
             Err(e) => {
-                println!("[MultiServer] TLS config error: {e}");
+                output::connect_error(&format!("TLS config error: {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("TLS config error: {e}"),
                 });
@@ -172,7 +170,7 @@ impl ClientState {
         let channel = match endpoint.connect().await {
             Ok(ch) => ch,
             Err(e) => {
-                println!("[MultiServer] Failed to reach daemon at {url}: {e}");
+                output::connect_error(&format!("Failed to reach daemon at {url}: {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("transport error: {e}"),
                 });
@@ -184,7 +182,8 @@ impl ClientState {
 
         let info = ServerInfo {
             server_id: server_id.clone(),
-            display_name,
+            server_address: server_address.clone(),
+            hostname: hostname.clone(),
             map,
             gamemode,
             player_count: 0,
@@ -200,7 +199,7 @@ impl ClientState {
         {
             Ok(r) => r.into_inner(),
             Err(e) => {
-                println!("[MultiServer] Registration RPC failed: {e}");
+                output::connect_error(&format!("Registration RPC failed: {e}"));
                 let _ = self.resp_tx.send(Response::ConnectError {
                     error: format!("register failed: {e}"),
                 });
@@ -209,7 +208,7 @@ impl ClientState {
         };
 
         if !resp.success {
-            println!("[MultiServer] Registration rejected by daemon: {}", resp.error_message);
+            output::connect_error(&format!("Registration rejected by daemon: {}", resp.error_message));
             let _ = self.resp_tx.send(Response::ConnectError {
                 error: format!("register rejected: {}", resp.error_message),
             });
@@ -445,7 +444,8 @@ impl ClientState {
                     .into_iter()
                     .map(|s| ServerEntry {
                         server_id: s.server_id,
-                        display_name: s.display_name,
+                        server_address: s.server_address,
+                        hostname: s.hostname,
                         map: s.map,
                         gamemode: s.gamemode,
                         player_count: s.player_count,
@@ -473,7 +473,7 @@ impl ClientState {
         if total == 0 {
             return;
         }
-        println!("[MultiServer] Flushing {} queued message(s) after reconnect...", total);
+        output::info(&format!("Flushing {total} queued message(s) after reconnect..."));
         for msg in queue {
             match msg {
                 QueuedMessage::SendEvent { hook_name, args_json } => {
@@ -484,7 +484,6 @@ impl ClientState {
                 }
             }
         }
-        println!("[MultiServer] Queue flush complete.");
     }
 
     // ── Auto-reconnect ──────────────────────────────────
@@ -505,7 +504,8 @@ impl ClientState {
             self.connect(
                 params.address,
                 params.server_id,
-                params.display_name,
+                params.server_address,
+                params.hostname,
                 params.map,
                 params.gamemode,
                 params.max_players,

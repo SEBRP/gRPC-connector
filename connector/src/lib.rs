@@ -4,6 +4,7 @@ extern crate gmod;
 
 mod client;
 mod lua_api;
+mod output;
 mod runtime;
 
 /// Generated protobuf / tonic code.
@@ -13,7 +14,7 @@ pub mod proto {
 
 #[gmod13_open]
 unsafe fn gmod13_open(lua: gmod::lua::State) -> i32 {
-    println!("[MultiServer] Connector loaded — seb-roleplay.de");
+    output::info("Connector loaded — seb-roleplay.de");
 
     // Start the background gRPC thread
     runtime::start();
@@ -26,7 +27,7 @@ unsafe fn gmod13_open(lua: gmod::lua::State) -> i32 {
 
 #[gmod13_close]
 unsafe fn gmod13_close(lua: gmod::lua::State) -> i32 {
-    println!("[MultiServer] Shutting down connector...");
+    output::info("Shutting down connector...");
 
     // Send disconnect before unloading
     runtime::send_command(runtime::Command::Disconnect);

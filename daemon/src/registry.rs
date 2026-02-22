@@ -12,7 +12,8 @@ use crate::proto;
 pub struct ConnectedServer {
     pub server_id: String,
     pub session_id: String,
-    pub display_name: String,
+    pub server_address: String,
+    pub hostname: String,
     pub map: String,
     pub gamemode: String,
     pub player_count: i32,
@@ -24,7 +25,8 @@ impl ConnectedServer {
     pub fn to_proto(&self) -> proto::ServerInfo {
         proto::ServerInfo {
             server_id: self.server_id.clone(),
-            display_name: self.display_name.clone(),
+            server_address: self.server_address.clone(),
+            hostname: self.hostname.clone(),
             map: self.map.clone(),
             gamemode: self.gamemode.clone(),
             player_count: self.player_count,
@@ -34,7 +36,8 @@ impl ConnectedServer {
 
     /// Update fields from a heartbeat.
     pub fn update_from_info(&mut self, info: &proto::ServerInfo) {
-        self.display_name = info.display_name.clone();
+        self.server_address = info.server_address.clone();
+        self.hostname = info.hostname.clone();
         self.map = info.map.clone();
         self.gamemode = info.gamemode.clone();
         self.player_count = info.player_count;
@@ -69,7 +72,8 @@ impl Registry {
         let entry = ConnectedServer {
             server_id,
             session_id: session_id.clone(),
-            display_name: info.display_name.clone(),
+            server_address: info.server_address.clone(),
+            hostname: info.hostname.clone(),
             map: info.map.clone(),
             gamemode: info.gamemode.clone(),
             player_count: info.player_count,
@@ -105,12 +109,29 @@ impl Registry {
         }
     }
 
-    /// List all currently connected servers.
+    /// List all currently connected servers as proto messages.
     pub fn list_servers(&self) -> Vec<proto::ServerInfo> {
         self.servers
             .iter()
             .map(|entry| entry.value().to_proto())
             .collect()
+    }
+
+    /// List all connected servers with full metadata (including `last_heartbeat`).
+    pub fn list_servers_full(&self) -> Vec<ConnectedServer> {
+        self.servers
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    }
+
+    /// Return a human-readable label "hostname (server_address)" for a session.
+    /// Falls back to "session:<id>" when the session is unknown.
+    pub fn label_for_session(&self, session_id: &str) -> String {
+        self.servers
+            .get(session_id)
+            .map(|s| format!("{} ({})", s.hostname, s.server_address))
+            .unwrap_or_else(|| format!("session:{}", session_id))
     }
 
     /// Broadcast a hook event to all subscribers except the sender.
@@ -148,7 +169,7 @@ impl Registry {
             return;
         }
 
-        info!("Player Count in this network: {} ({} servers)", total, server_count);
+        info!("Global Players: {} ({} servers)", total, server_count);
         self.last_network_count.store(total, Ordering::Relaxed);
         let event = proto::ServerEvent {
             source_server_id: "daemon".into(),
@@ -164,7 +185,8 @@ impl Registry {
         #[derive(serde::Serialize)]
         struct Entry {
             server_id: String,
-            display_name: String,
+            server_address: String,
+            hostname: String,
             map: String,
             gamemode: String,
             player_count: i32,
@@ -178,7 +200,8 @@ impl Registry {
                 let s = e.value();
                 Entry {
                     server_id: s.server_id.clone(),
-                    display_name: s.display_name.clone(),
+                    server_address: s.server_address.clone(),
+                    hostname: s.hostname.clone(),
                     map: s.map.clone(),
                     gamemode: s.gamemode.clone(),
                     player_count: s.player_count,
@@ -202,18 +225,18 @@ impl Registry {
     }
 
     /// Remove servers whose heartbeat has timed out.
-    /// Returns a list of `(session_id, server_id)` pairs for every removed entry.
-    pub fn reap_stale(&self, timeout: std::time::Duration) -> Vec<(String, String)> {
+    /// Returns the full [`ConnectedServer`] entry for every removed server.
+    pub fn reap_stale(&self, timeout: std::time::Duration) -> Vec<ConnectedServer> {
         let now = Instant::now();
-        let stale: Vec<(String, String)> = self
+        let stale: Vec<ConnectedServer> = self
             .servers
             .iter()
             .filter(|e| now.duration_since(e.value().last_heartbeat) > timeout)
-            .map(|e| (e.key().clone(), e.value().server_id.clone()))
+            .map(|e| e.value().clone())
             .collect();
 
-        for (session_id, _) in &stale {
-            self.servers.remove(session_id);
+        for s in &stale {
+            self.servers.remove(&s.session_id);
         }
         stale
     }
