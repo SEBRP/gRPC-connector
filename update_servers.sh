@@ -19,16 +19,24 @@ for SERVER_DIR in "$SERVERS_DIR"/*/; do
     echo "[$SERVER_ID] Copying template files..."
     cp -r "$TEMPLATE_DIR/." "$SERVER_DIR" || echo "[$SERVER_ID] [WARN] Some files could not be copied (they may be in use by a running server)."
 
-    if [[ ! -f "$LUA" ]]; then
-        echo "[$SERVER_ID] Skipping config (multiserver lua not found)."
-        echo
-        COUNT=$((COUNT + 1))
-        continue
-    fi
+    # Only check files that were just copied from the template
+    echo "[$SERVER_ID] Applying server config to all template files..."
+    REPLACED=0
+    while IFS= read -r -d '' TMPL_FILE; do
+        # Derive the destination path from the template-relative path
+        REL="${TMPL_FILE#$TEMPLATE_DIR/}"
+        DEST="$SERVER_DIR/$REL"
+        if grep -qF "{{SERVER_ID}}" "$DEST" 2>/dev/null; then
+            sed -i "s/{{SERVER_ID}}/$SERVER_ID/g" "$DEST"
+            REPLACED=$((REPLACED + 1))
+        fi
+    done < <(find "$TEMPLATE_DIR" -type f -print0)
 
-    echo "[$SERVER_ID] Applying server config (SERVER_ID=$SERVER_ID)..."
-    sed -i "s/{{SERVER_ID}}/$SERVER_ID/g" "$LUA"
-    echo "[$SERVER_ID] Done."
+    if [[ $REPLACED -eq 0 ]]; then
+        echo "[$SERVER_ID] No files contained placeholders."
+    else
+        echo "[$SERVER_ID] Replaced placeholders in $REPLACED file(s)."
+    fi
     echo
 
     COUNT=$((COUNT + 1))
