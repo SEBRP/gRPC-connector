@@ -1,4 +1,4 @@
-# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
+o# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
 
 ## TODO
 
@@ -46,3 +46,5 @@
   - eigenes logging addon bzw rewrite mit extra db mit server zuordnung + globaler log suche / in tui?
 - unwichtige Sachen wie bombs etc werden nur gleich konfiguriert
   - konfiguration für addons nur auf dev server erlauben? rest bekommt die settings festgelegt?
+
+Aktueller Version Hash / Git Commit id sollte mitgesendet werden um zu sehen welcher Server auf welchem Stand ist für Update Planung (wann welcher Server neugestartet wird)
