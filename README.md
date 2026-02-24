@@ -1,4 +1,4 @@
-o# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
+# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
 
 ## TODO
 
@@ -48,3 +48,5 @@ o# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
   - konfiguration für addons nur auf dev server erlauben? rest bekommt die settings festgelegt?
 
 Aktueller Version Hash / Git Commit id sollte mitgesendet werden um zu sehen welcher Server auf welchem Stand ist für Update Planung (wann welcher Server neugestartet wird)
+
+Option in Daemon um requests an bestimmte Server zu schicken (zb whitelists Temporãr) alles aus ratatui heraus
