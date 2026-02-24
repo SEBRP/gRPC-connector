@@ -6,9 +6,6 @@ use tokio::runtime::Runtime;
 use crate::client;
 use crate::output;
 
-// ─── Command / Response types ────────────────────────────
-
-/// Commands sent from Lua (main thread) → background tokio thread.
 #[derive(Debug)]
 pub enum Command {
     Connect {
@@ -29,15 +26,14 @@ pub enum Command {
         hook_name: String,
         args_json: String,
     },
-    UpdatePlayerCount {
-        player_count: i32,
+    UpdatePlayers {
+        sids: Vec<String>,
     },
     GetServerList,
-    /// Internal: fired by health-check tasks when the connection is lost.
+    GetNetworkPlayers,
     Reconnect,
 }
 
-/// Responses sent from background tokio thread → Lua (main thread).
 #[derive(Debug, Clone)]
 pub enum Response {
     Connected {
@@ -55,8 +51,8 @@ pub enum Response {
     ServerList {
         servers: Vec<ServerEntry>,
     },
-    NetworkCount {
-        total: i32,
+    NetworkPlayers {
+        entries: Vec<NetworkPlayersEntry>,
     },
     Error {
         context: String,
@@ -75,13 +71,16 @@ pub struct ServerEntry {
     pub max_players: i32,
 }
 
-// ─── Global channels ────────────────────────────────────
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct NetworkPlayersEntry {
+    pub server_id: String,
+    pub steam_ids: Vec<String>,
+}
 
 static CMD_TX: OnceLock<Sender<Command>> = OnceLock::new();
 static RESP_RX: OnceLock<Receiver<Response>> = OnceLock::new();
 static RESP_TX: OnceLock<Sender<Response>> = OnceLock::new();
 
-/// Send a command from the Lua thread to the background worker.
 pub fn send_command(cmd: Command) -> bool {
     if let Some(tx) = CMD_TX.get() {
         tx.send(cmd).is_ok()
@@ -90,7 +89,6 @@ pub fn send_command(cmd: Command) -> bool {
     }
 }
 
-/// Drain all pending responses (called from the main Lua thread).
 pub fn drain_responses() -> Vec<Response> {
     if let Some(rx) = RESP_RX.get() {
         rx.try_iter().collect()
@@ -99,9 +97,6 @@ pub fn drain_responses() -> Vec<Response> {
     }
 }
 
-// ─── Background worker ──────────────────────────────────
-
-/// Start the background tokio runtime thread. Call once from gmod13_open.
 pub fn start() {
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<Command>();
     let (resp_tx, resp_rx) = crossbeam_channel::unbounded::<Response>();
@@ -119,15 +114,13 @@ pub fn start() {
         .expect("failed to spawn gRPC thread");
 }
 
-/// The main async loop running on the background thread.
 async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
     let mut state = client::ClientState::new(resp_tx.clone());
 
     loop {
-        // Use recv (blocking) — this thread has nothing else to do when idle.
         let cmd = match cmd_rx.recv() {
             Ok(cmd) => cmd,
-            Err(_) => break, // channel closed → shut down
+            Err(_) => break,
         };
 
         match cmd {
@@ -163,7 +156,6 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
                 if ok {
                     output::info("Connected successfully.");
                 } else {
-                    // connect() already printed the specific error; schedule a retry
                     send_command(Command::Reconnect);
                 }
             }
@@ -176,11 +168,14 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
             } => {
                 state.send_event(hook_name, args_json).await;
             }
-            Command::UpdatePlayerCount { player_count } => {
-                state.update_player_count(player_count).await;
+            Command::UpdatePlayers { sids } => {
+                state.update_players(sids).await;
             }
             Command::GetServerList => {
                 state.get_server_list().await;
+            }
+            Command::GetNetworkPlayers => {
+                state.get_network_players().await;
             }
             Command::Reconnect => {
                 if state.has_connect_params() {
@@ -194,7 +189,6 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
                     if state.reconnect().await {
                         output::info("Reconnect successful.");
                     } else {
-                        // Still unreachable — queue another attempt
                         send_command(Command::Reconnect);
                     }
                 }

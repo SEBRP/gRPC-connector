@@ -48,6 +48,9 @@ services:
       # Runtime configuration — edit and restart to apply changes
       - ./config.toml:/app/config.toml:ro
 
+      # Persistent log files — daily-rotating under logs/YYYY/MM/
+      - ./logs:/app/logs
+
     environment:
       # Adjust log level: error | warn | info | debug | trace
       RUST_LOG: info
