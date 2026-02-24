@@ -5,11 +5,9 @@
 - Refactor the VibeCoded connector & daemon
 - clientseitiges grpc modul für administratoren / devs um direkt auf wichtige Sachen zuzugreifen ( unsere systeme so konfigurieren statt über das normale server backend? )
 - Polish the template Code parts
-- Create one CA for SEBRP which is used for everything then
-- Check where the private Keys of the Servers are put (certs dir of daemon + server itself, key placement minimalisieren)
 - Crash on Map Change ? Debuggen
-- Heartbeat soll sid64 schicken (on change), daemon die infos verteilen (statt nur count), tui rechts spalte mit allen spielern im server netzwerk
 - GM Hostname Tool soll Netzwerk PlayerCount anzeigen
+- Nur eine Verbindung pro iP:Port zulassen um lua refresh zu verhindern (mehrere verbindungen)
 
 ### FastDL
 

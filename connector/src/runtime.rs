@@ -1,5 +1,5 @@
 use crossbeam_channel::{Receiver, Sender};
-use std::sync::OnceLock;
+// use std::sync::OnceLock; // Removed, replaced by Mutex
 use std::thread;
 use tokio::runtime::Runtime;
 
@@ -77,12 +77,13 @@ pub struct NetworkPlayersEntry {
     pub steam_ids: Vec<String>,
 }
 
-static CMD_TX: OnceLock<Sender<Command>> = OnceLock::new();
-static RESP_RX: OnceLock<Receiver<Response>> = OnceLock::new();
-static RESP_TX: OnceLock<Sender<Response>> = OnceLock::new();
+use std::sync::Mutex;
+static CMD_TX: Mutex<Option<Sender<Command>>> = Mutex::new(None);
+static RESP_RX: Mutex<Option<Receiver<Response>>> = Mutex::new(None);
+static RESP_TX: Mutex<Option<Sender<Response>>> = Mutex::new(None);
 
 pub fn send_command(cmd: Command) -> bool {
-    if let Some(tx) = CMD_TX.get() {
+    if let Some(tx) = CMD_TX.lock().unwrap().as_ref() {
         tx.send(cmd).is_ok()
     } else {
         false
@@ -90,7 +91,7 @@ pub fn send_command(cmd: Command) -> bool {
 }
 
 pub fn drain_responses() -> Vec<Response> {
-    if let Some(rx) = RESP_RX.get() {
+    if let Some(rx) = RESP_RX.lock().unwrap().as_ref() {
         rx.try_iter().collect()
     } else {
         Vec::new()
@@ -101,9 +102,9 @@ pub fn start() {
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<Command>();
     let (resp_tx, resp_rx) = crossbeam_channel::unbounded::<Response>();
 
-    CMD_TX.set(cmd_tx).expect("runtime already started");
-    RESP_RX.set(resp_rx).expect("runtime already started");
-    RESP_TX.set(resp_tx.clone()).expect("runtime already started");
+    *CMD_TX.lock().unwrap() = Some(cmd_tx);
+    *RESP_RX.lock().unwrap() = Some(resp_rx);
+    *RESP_TX.lock().unwrap() = Some(resp_tx.clone());
 
     thread::Builder::new()
         .name("multiserver-grpc".into())
