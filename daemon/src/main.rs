@@ -106,7 +106,17 @@ async fn main() -> Result<()> {
         }
     });
 
-    tui::run(registry, log_buffer).await?;
+    // Only start the TUI when there is an actual TTY attached (e.g. `docker attach`
+    // or a local terminal).  In headless / detached-container environments there is
+    // no TTY and ratatui would panic, so we fall back to plain log output and just
+    // park the task until Ctrl-C.
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        tui::run(registry, log_buffer).await?;
+    } else {
+        info!("No TTY detected — running in headless mode (logs only)");
+        tokio::signal::ctrl_c().await?;
+        info!("Shutting down");
+    }
 
     Ok(())
 }
