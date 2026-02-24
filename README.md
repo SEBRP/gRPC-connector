@@ -50,3 +50,5 @@
 Aktueller Version Hash / Git Commit id sollte mitgesendet werden um zu sehen welcher Server auf welchem Stand ist für Update Planung (wann welcher Server neugestartet wird)
 
 Option in Daemon um requests an bestimmte Server zu schicken (zb whitelists Temporãr) alles aus ratatui heraus
+
+in verbindung: daemon kann server stoppen lassen damit diese neustarten (crashen oder gracefully)
