@@ -71,16 +71,41 @@ async fn run_app(
 fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer) {
     // Fetch once so layout height and rendered rows are always in sync.
     let servers = registry.list_servers_full();
-    // 2 border rows + 1 header row + 1 row per server (min 1 for the empty placeholder)
-    let table_height = (2 + 1 + servers.len().max(1)) as u16;
 
-    let [server_area, log_area, footer_area] =
-        Layout::vertical([Constraint::Length(table_height), Constraint::Min(0), Constraint::Length(1)])
+    // Build flat player list: (sid64, server_id)
+    let players: Vec<(String, String)> = servers
+        .iter()
+        .flat_map(|s| {
+            s.player_steam_ids
+                .iter()
+                .map(|sid| (sid.clone(), s.server_id.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    // Height for the servers table: border(2) + header(1) + rows (min 1)
+    let servers_h = (3 + servers.len().max(1)) as u16;
+
+    // Outer split: left column (servers + log) | right column (players, full height)
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
             .areas(frame.area());
 
-    draw_servers(frame, server_area, &servers);
+    // Left column: servers table (fixed height) + log (fills rest) + footer
+    let [servers_area, log_area, footer_area] =
+        Layout::vertical([
+            Constraint::Length(servers_h),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(left_area);
+
+    draw_servers(frame, servers_area, &servers);
     draw_logs(frame, log_area, log_buffer);
     draw_footer(frame, footer_area);
+
+    // Right column: players table fills the entire height
+    draw_players(frame, right_area, &players);
 }
 
 // ── Log panel ─────────────────────────────────────────────────────────────────
@@ -137,6 +162,51 @@ fn draw_logs(frame: &mut Frame, area: Rect, log_buffer: &LogBuffer) {
     let scroll = total_rows.saturating_sub(inner_height);
 
     frame.render_widget(widget.scroll((scroll, 0)), area);
+}
+
+// ── Player mapping table ───────────────────────────────────────────────────
+
+fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
+    let count = players.len();
+
+    let header = Row::new([
+        Cell::from("Server").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("SteamID64").style(Style::default().fg(Color::Yellow).bold()),
+    ])
+    .height(1);
+
+    let mut sorted_players: Vec<&(String, String)> = players.iter().collect();
+    sorted_players.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let rows: Vec<Row> = sorted_players
+        .iter()
+        .map(|(sid, server_id)| {
+            Row::new([
+                Cell::from(server_id.as_str()).style(Style::default().fg(Color::Cyan)),
+                Cell::from(sid.as_str()),
+            ])
+        })
+        .collect();
+
+    let display_rows: Vec<Row> = if rows.is_empty() {
+        vec![Row::new([Cell::from("---")
+            .style(Style::default().fg(Color::DarkGray))])]
+    } else {
+        rows
+    };
+
+    // SteamID64 is always 17 digits
+    let widths = [
+        Constraint::Length(10),
+        Constraint::Length(17),
+    ];
+
+    let title = format!(" Players ({count}) ");
+    let table = Table::new(display_rows, widths)
+        .header(header)
+        .block(Block::bordered().title(title).bold());
+
+    frame.render_widget(table, area);
 }
 
 // ── Server table ──────────────────────────────────────────────────────────────

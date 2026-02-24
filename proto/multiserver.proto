@@ -38,8 +38,12 @@ message UnregisterRequest {
 // ─── Heartbeat ────────────────────────────────────────────
 
 message HeartbeatRequest {
-  string     session_id  = 1;
-  ServerInfo server_info = 2;
+  string     session_id         = 1;
+  ServerInfo server_info        = 2;
+  // Only valid when players_updated = true.  Connector only sends this when
+  // the list has changed since the previous heartbeat to save bandwidth.
+  repeated string player_steam_ids = 3;
+  bool            players_updated  = 4;
 }
 
 message HeartbeatResponse {
@@ -77,6 +81,22 @@ message ServerListResponse {
   repeated ServerInfo servers = 1;
 }
 
+// ─── Network Player List ──────────────────────────────────
+
+// All players on a single server, grouped by server.
+message NetworkPlayersEntry {
+  string          server_id = 1;
+  repeated string steam_ids = 2;
+}
+
+message NetworkPlayersRequest {
+  string session_id = 1;
+}
+
+message NetworkPlayersResponse {
+  repeated NetworkPlayersEntry servers = 1;
+}
+
 // ─── Service ──────────────────────────────────────────────
 
 service MultiServerService {
@@ -93,4 +113,5 @@ service MultiServerService {
 
   // Query
   rpc GetServerList (ServerListRequest) returns (ServerListResponse);
+  rpc GetNetworkPlayers    (NetworkPlayersRequest) returns (NetworkPlayersResponse);
 }

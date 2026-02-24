@@ -6,12 +6,12 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::auth;
-use crate::config::Config;
 use crate::registry::Registry;
 
 use crate::proto::{
     multi_server_service_server::MultiServerService,
     HeartbeatRequest, HeartbeatResponse,
+    NetworkPlayersRequest, NetworkPlayersResponse,
     RegisterRequest, RegisterResponse,
     SendEventRequest, ServerEvent,
     ServerListRequest, ServerListResponse,
@@ -19,20 +19,16 @@ use crate::proto::{
 };
 
 pub struct MultiServerImpl {
-    pub config: Config,
     pub registry: Registry,
 }
 
 #[tonic::async_trait]
 impl MultiServerService for MultiServerImpl {
-    // ── Register ──────────────────────────────────────────
-
     async fn register(
         &self,
         request: Request<RegisterRequest>,
     ) -> Result<Response<RegisterResponse>, Status> {
         let peer = request.remote_addr().map(|a| a.to_string()).unwrap_or_else(|| "unknown".into());
-        // Verify the client certificate CN before consuming the request
         let cert_cn = auth::extract_cert_cn(&request)?;
         let req = request.into_inner();
         let info = req
@@ -44,7 +40,6 @@ impl MultiServerService for MultiServerImpl {
             info.server_id, info.server_address, info.hostname, info.map, info.gamemode, info.max_players, peer
         );
 
-        // The certificate CN must match the claimed server_id
         if cert_cn != info.server_id {
             return Err(Status::permission_denied(format!(
                 "certificate CN '{}' does not match claimed server_id '{}'",
@@ -59,7 +54,6 @@ impl MultiServerService for MultiServerImpl {
         let label = self.registry.label_for_session(&session_id);
         info!("{label} registered from {peer}");
 
-        // Notify all connected servers about the updated server list
         self.registry.broadcast_server_list_update(&info.server_id);
 
         Ok(Response::new(RegisterResponse {
@@ -68,8 +62,6 @@ impl MultiServerService for MultiServerImpl {
             error_message: String::new(),
         }))
     }
-
-    // ── Unregister ────────────────────────────────────────
 
     async fn unregister(
         &self,
@@ -85,8 +77,6 @@ impl MultiServerService for MultiServerImpl {
         }
         Ok(Response::new(()))
     }
-
-    // ── Heartbeat ─────────────────────────────────────────
 
     async fn heartbeat(
         &self,
@@ -107,7 +97,12 @@ impl MultiServerService for MultiServerImpl {
             info.hostname, info.server_address, info.map, info.player_count, info.max_players
         );
 
-        let ack = self.registry.heartbeat(&req.session_id, &info);
+        let ack = self.registry.heartbeat(
+            &req.session_id,
+            &info,
+            req.player_steam_ids,
+            req.players_updated,
+        );
         if !ack {
             warn!("heartbeat for unknown session {}", req.session_id);
         }
@@ -115,8 +110,6 @@ impl MultiServerService for MultiServerImpl {
             acknowledged: ack,
         }))
     }
-
-    // ── SendEvent ─────────────────────────────────────────
 
     async fn send_event(
         &self,
@@ -142,8 +135,6 @@ impl MultiServerService for MultiServerImpl {
         Ok(Response::new(()))
     }
 
-    // ── Subscribe (server-streaming) ──────────────────────
-
     type SubscribeStream =
         Pin<Box<dyn Stream<Item = Result<ServerEvent, Status>> + Send + 'static>>;
 
@@ -163,7 +154,6 @@ impl MultiServerService for MultiServerImpl {
         let rx = self.registry.subscribe();
         let session_id = req.session_id.clone();
 
-        // Resolve the subscriber's own server_id so we can filter out their own events.
         let own_server_id = self
             .registry
             .server_id_for_session(&session_id)
@@ -172,7 +162,6 @@ impl MultiServerService for MultiServerImpl {
         let stream = BroadcastStream::new(rx).filter_map(move |result| {
             match result {
                 Ok(event) => {
-                    // Never send a server its own events back.
                     if event.source_server_id == own_server_id {
                         return None;
                     }
@@ -189,9 +178,7 @@ impl MultiServerService for MultiServerImpl {
             }
         });
 
-        // Build the initial server-list snapshot and send it as the very first
-        // item on the stream so the new subscriber is immediately up to date.
-        let initial_event = {
+        let initial_server_list = {
             let servers = self.registry.list_servers();
             let args_json = serde_json::to_string(&servers
                 .iter()
@@ -211,12 +198,30 @@ impl MultiServerService for MultiServerImpl {
                 args_json,
             }
         };
-        let combined = stream_iter(vec![Ok(initial_event)]).chain(stream);
+
+        let initial_network_players = {
+            let entries = self.registry.get_network_players();
+            let args_json = serde_json::to_string(
+                &entries.iter().map(|e| serde_json::json!({
+                    "server_id": e.server_id,
+                    "steam_ids": e.steam_ids,
+                })).collect::<Vec<_>>()
+            ).unwrap_or_else(|_| "[]".into());
+            ServerEvent {
+                source_server_id: "daemon".into(),
+                hook_name: "__MultiServer_NetworkPlayers".into(),
+                args_json,
+            }
+        };
+
+        let combined = stream_iter(vec![
+            Ok(initial_server_list),
+            Ok(initial_network_players),
+        ])
+        .chain(stream);
 
         Ok(Response::new(Box::pin(combined)))
     }
-
-    // ── GetServerList ─────────────────────────────────────
 
     async fn get_server_list(
         &self,
@@ -238,5 +243,19 @@ impl MultiServerService for MultiServerImpl {
             );
         }
         Ok(Response::new(ServerListResponse { servers }))
+    }
+
+    async fn get_network_players(
+        &self,
+        request: Request<NetworkPlayersRequest>,
+    ) -> Result<Response<NetworkPlayersResponse>, Status> {
+        let req = request.into_inner();
+        auth::require_session(&req.session_id, &self.registry)?;
+
+        let label = self.registry.label_for_session(&req.session_id);
+        let servers = self.registry.get_network_players();
+        let total: usize = servers.iter().map(|e| e.steam_ids.len()).sum();
+        info!("{label} requested network players ({total} across {} servers)", servers.len());
+        Ok(Response::new(NetworkPlayersResponse { servers }))
     }
 }

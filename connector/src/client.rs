@@ -1,6 +1,6 @@
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
-use std::sync::{Arc, atomic::{AtomicBool, AtomicI32, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
 
@@ -9,24 +9,19 @@ use crate::proto::{
     multi_server_service_client::MultiServerServiceClient,
     RegisterRequest, SendEventRequest, ServerInfo,
     SubscribeRequest, UnregisterRequest, HeartbeatRequest,
-    ServerListRequest,
+    ServerListRequest, NetworkPlayersRequest,
 };
-use crate::runtime::{Response, ServerEntry};
+use crate::runtime::{Response, ServerEntry, NetworkPlayersEntry};
 
-// ─── Offline queue ──────────────────────────────────────
+const MAX_OFFLINE_QUEUE_SIZE: usize = 256;
 
-/// Maximum number of messages buffered while the connection is down.
-/// Once full, new messages are dropped and an error response is emitted.
-const MAX_QUEUE_SIZE: usize = 256;
-
-/// An outbound message that could not be delivered while offline.
 #[derive(Debug)]
 enum QueuedMessage {
     SendEvent { hook_name: String, args_json: String },
     GetServerList,
+    GetNetworkPlayers,
 }
 
-/// Parameters needed to re-establish a dropped connection.
 struct ConnectParams {
     address: String,
     server_id: String,
@@ -49,11 +44,11 @@ pub struct ClientState {
     subscribe_handle: Option<JoinHandle<()>>,
     heartbeat_handle: Option<JoinHandle<()>>,
     last_connect_params: Option<ConnectParams>,
-    /// Set to `true` for the duration of a live connection. Tasks do a CAS
+
     alive: Arc<AtomicBool>,
-    player_count: Arc<AtomicI32>,
+
+    player_sids: Arc<Mutex<Vec<String>>>,
     offline_queue: VecDeque<QueuedMessage>,
-    pending_player_count: Option<i32>,
 }
 
 impl ClientState {
@@ -67,13 +62,10 @@ impl ClientState {
             heartbeat_handle: None,
             last_connect_params: None,
             alive: Arc::new(AtomicBool::new(false)),
-            player_count: Arc::new(AtomicI32::new(0)),
+            player_sids: Arc::new(Mutex::new(Vec::new())),
             offline_queue: VecDeque::new(),
-            pending_player_count: None,
         }
     }
-
-    // ── Connect + Register + Subscribe ──────────────────
 
     pub async fn connect(
         &mut self,
@@ -89,7 +81,6 @@ impl ClientState {
         key_path: String,
         tls_server_name: String,
     ) -> bool {
-        // Store parameters for auto-reconnect
         self.last_connect_params = Some(ConnectParams {
             address: address.clone(),
             server_id: server_id.clone(),
@@ -103,19 +94,16 @@ impl ClientState {
             key_path: key_path.clone(),
             tls_server_name: tls_server_name.clone(),
         });
-        // Each call to connect() gets a fresh alive flag; tasks hold a clone
-        // and do a CAS to fire exactly one Reconnect signal.
+
         let alive = Arc::new(AtomicBool::new(true));
         self.alive = alive.clone();
 
-        // Build the endpoint URL — always HTTPS for TLS
         let url = if address.starts_with("https") {
             address.clone()
         } else {
             format!("https://{}", address)
         };
 
-        // Load TLS materials from disk
         let ca_pem = match std::fs::read(&ca_cert_path) {
             Ok(b) => b,
             Err(e) => {
@@ -166,7 +154,6 @@ impl ClientState {
             }
         };
 
-        // Connect transport
         let channel = match endpoint.connect().await {
             Ok(ch) => ch,
             Err(e) => {
@@ -190,7 +177,6 @@ impl ClientState {
             max_players,
         };
 
-        // Register (identity verified via mTLS client certificate)
         let resp = match client
             .register(RegisterRequest {
                 server_info: Some(info.clone()),
@@ -217,7 +203,6 @@ impl ClientState {
 
         let session_id = resp.session_id.clone();
 
-        // Start subscription stream
         let subscribe_handle = {
             let mut sub_client = client.clone();
             let sid = session_id.clone();
@@ -248,15 +233,16 @@ impl ClientState {
                 loop {
                     match stream.message().await {
                         Ok(Some(event)) => {
-                            // Internal daemon hook — fire the dedicated ServerList response path
+                            // Internal daemon hooks
                             if event.hook_name == "__MultiServer_ServerListUpdate" {
                                 let _ = tx.send(Response::ServerList {
                                     servers: serde_json::from_str(&event.args_json)
                                         .unwrap_or_default(),
                                 });
-                            } else if event.hook_name == "__MultiServer_NetworkCount" {
-                                let total = event.args_json.parse::<i32>().unwrap_or(0);
-                                let _ = tx.send(Response::NetworkCount { total });
+                            } else if event.hook_name == "__MultiServer_NetworkPlayers" {
+                                let entries: Vec<NetworkPlayersEntry> =
+                                    serde_json::from_str(&event.args_json).unwrap_or_default();
+                                let _ = tx.send(Response::NetworkPlayers { entries });
                             } else {
                                 let _ = tx.send(Response::EventReceived {
                                     source_server_id: event.source_server_id,
@@ -275,39 +261,48 @@ impl ClientState {
                         }
                     }
                 }
-                // Stream ended — trigger reconnect (CAS ensures only one signal per connection)
+
                 if alive_sub.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                     crate::runtime::send_command(crate::runtime::Command::Reconnect);
                 }
             })
         };
 
-        // Start heartbeat loop
+
         let heartbeat_handle = {
             let mut hb_client = client.clone();
             let sid = session_id.clone();
             let hb_info = info.clone();
             let tx = self.resp_tx.clone();
             let alive_hb = alive.clone();
-            let pc = self.player_count.clone();
+            let sids_arc = self.player_sids.clone();
 
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+                let mut last_sent_sids: Vec<String> = Vec::new();
+
                 loop {
                     interval.tick().await;
+
+                    let current_sids = sids_arc.lock().unwrap().clone();
+                    let players_updated = current_sids != last_sent_sids;
+                    if players_updated {
+                        last_sent_sids = current_sids.clone();
+                    }
+
                     let mut current_info = hb_info.clone();
-                    current_info.player_count = pc.load(Ordering::Relaxed);
+                    current_info.player_count = current_sids.len() as i32;
+
                     let result = hb_client
                         .heartbeat(HeartbeatRequest {
                             session_id: sid.clone(),
                             server_info: Some(current_info),
+                            player_steam_ids: if players_updated { current_sids } else { Vec::new() },
+                            players_updated,
                         })
                         .await;
 
                     if let Err(e) = result {
-                        // Only report + trigger reconnect if we are the first to detect the drop.
-                        // If the subscribe stream already claimed the CAS, exit silently to avoid
-                        // flooding the console with duplicate error messages.
                         if alive_hb.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                             let _ = tx.send(Response::Error {
                                 context: "heartbeat".into(),
@@ -321,32 +316,20 @@ impl ClientState {
             })
         };
 
-        // Store state
         self.client = Some(client);
         self.session_id = Some(session_id.clone());
         self.server_info = Some(info);
         self.subscribe_handle = Some(subscribe_handle);
         self.heartbeat_handle = Some(heartbeat_handle);
 
-        // Apply any player-count update that arrived while we were offline.
-        if let Some(count) = self.pending_player_count.take() {
-            if let Some(info) = &mut self.server_info {
-                info.player_count = count;
-            }
-        }
-
         let _ = self.resp_tx.send(Response::Connected { session_id });
 
-        // Flush messages queued while the connection was down.
         self.flush_queue().await;
 
         true
     }
 
-    // ── Disconnect ──────────────────────────────────────
-
     pub async fn disconnect(&mut self) {
-        // Prevent background tasks from triggering a reconnect
         self.alive.store(false, Ordering::SeqCst);
         self.last_connect_params = None;
 
@@ -358,7 +341,6 @@ impl ClientState {
                 .await;
         }
 
-        // Abort background tasks
         if let Some(handle) = self.subscribe_handle.take() {
             handle.abort();
         }
@@ -373,14 +355,11 @@ impl ClientState {
         let _ = self.resp_tx.send(Response::Disconnected);
     }
 
-    // ── SendEvent ───────────────────────────────────────
-
     pub async fn send_event(&mut self, hook_name: String, args_json: String) {
         let (client, session_id) = match (&mut self.client, &self.session_id) {
             (Some(c), Some(s)) => (c, s.clone()),
             _ => {
-                // Not connected — buffer for later delivery.
-                if self.offline_queue.len() < MAX_QUEUE_SIZE {
+                if self.offline_queue.len() < MAX_OFFLINE_QUEUE_SIZE {
                     self.offline_queue.push_back(QueuedMessage::SendEvent { hook_name, args_json });
                 } else {
                     let _ = self.resp_tx.send(Response::Error {
@@ -407,15 +386,13 @@ impl ClientState {
         }
     }
 
-    // ── UpdatePlayerCount ───────────────────────────────
-
-    pub async fn update_player_count(&mut self, player_count: i32) {
-        // Always update the shared atomic so the heartbeat task picks it up.
-        self.player_count.store(player_count, Ordering::Relaxed);
+    pub async fn update_players(&mut self, sids: Vec<String>) {
+        // Store for the heartbeat task (it holds an Arc clone).
+        *self.player_sids.lock().unwrap() = sids.clone();
         match &mut self.server_info {
-            Some(info) => info.player_count = player_count,
-            // Not connected — remember the latest count; applied on reconnect.
-            None => self.pending_player_count = Some(player_count),
+            Some(info) => info.player_count = sids.len() as i32,
+            // Not connected — remember the latest list; applied on reconnect.
+            None => {},
         }
     }
 
@@ -425,8 +402,7 @@ impl ClientState {
         let (client, session_id) = match (&mut self.client, &self.session_id) {
             (Some(c), Some(s)) => (c, s.clone()),
             _ => {
-                // Not connected — buffer for later delivery.
-                if self.offline_queue.len() < MAX_QUEUE_SIZE {
+                if self.offline_queue.len() < MAX_OFFLINE_QUEUE_SIZE {
                     self.offline_queue.push_back(QueuedMessage::GetServerList);
                 }
                 return;
@@ -463,10 +439,42 @@ impl ClientState {
         }
     }
 
-    // ── Offline queue ────────────────────────────────────
+    pub async fn get_network_players(&mut self) {
+        let (client, session_id) = match (&mut self.client, &self.session_id) {
+            (Some(c), Some(s)) => (c, s.clone()),
+            _ => {
+                if self.offline_queue.len() < MAX_OFFLINE_QUEUE_SIZE {
+                    self.offline_queue.push_back(QueuedMessage::GetNetworkPlayers);
+                }
+                return;
+            }
+        };
 
-    /// Drains the offline queue and re-sends every buffered message.
-    /// Called automatically after a successful (re-)connect.
+        match client
+            .get_network_players(NetworkPlayersRequest { session_id })
+            .await
+        {
+            Ok(resp) => {
+                let entries = resp
+                    .into_inner()
+                    .servers
+                    .into_iter()
+                    .map(|e| NetworkPlayersEntry {
+                        server_id: e.server_id,
+                        steam_ids: e.steam_ids,
+                    })
+                    .collect();
+                let _ = self.resp_tx.send(Response::NetworkPlayers { entries });
+            }
+            Err(e) => {
+                let _ = self.resp_tx.send(Response::Error {
+                    context: "get_network_players".into(),
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
     async fn flush_queue(&mut self) {
         let queue = std::mem::take(&mut self.offline_queue);
         let total = queue.len();
@@ -482,18 +490,17 @@ impl ClientState {
                 QueuedMessage::GetServerList => {
                     self.get_server_list().await;
                 }
+                QueuedMessage::GetNetworkPlayers => {
+                    self.get_network_players().await;
+                }
             }
         }
     }
-
-    // ── Auto-reconnect ──────────────────────────────────
 
     pub fn has_connect_params(&self) -> bool {
         self.last_connect_params.is_some()
     }
 
-    /// Re-establish the connection using the stored parameters.
-    /// Called by the worker loop after the 15-second reconnect cooldown.
     pub async fn reconnect(&mut self) -> bool {
         if let Some(params) = self.last_connect_params.take() {
             // Abort any lingering handles before opening a new connection

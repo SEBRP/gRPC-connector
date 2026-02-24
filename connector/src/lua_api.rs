@@ -1,15 +1,10 @@
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{LazyLock, Mutex};
 use gmod::lua::State;
 use crate::runtime::{self, Command, Response};
 
-static LAST_PLAYER_COUNT: AtomicI32 = AtomicI32::new(-1);
-/// Last network-wide player count broadcast by the daemon.
-static NETWORK_COUNT: AtomicI32 = AtomicI32::new(0);
-/// Cached JSON of the last server list broadcast (UTF-8, serde_json array).
+static LAST_PLAYER_SIDS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static NETWORK_PLAYERS_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static SERVER_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
-
-// ─── Lua function: MultiServer.Connect(address, server_id, server_address, hostname, map, gamemode, max_players, tls) ───
 
 #[lua_function]
 unsafe fn connect(lua: State) -> i32 {
@@ -21,7 +16,6 @@ unsafe fn connect(lua: State) -> i32 {
     let gamemode       = lua.check_string(6).to_string();
     let max_players    = lua.check_integer(7) as i32;
 
-    // arg 8: TLS config table  { ca_cert, cert, key, server_name }
     lua.check_table(8);
     let tls_idx = 8;
 
@@ -58,8 +52,6 @@ unsafe fn connect(lua: State) -> i32 {
     0
 }
 
-// ─── Lua function: MultiServer.Disconnect() ──────────────
-
 #[lua_function]
 unsafe fn disconnect(_lua: State) -> i32 {
     runtime::send_command(Command::Disconnect);
@@ -73,10 +65,9 @@ unsafe fn disconnect(_lua: State) -> i32 {
 #[lua_function]
 unsafe fn send_event(lua: State) -> i32 {
     let hook_name = lua.check_string(1).to_string();
-    // Serialise the args table (index 2) to a JSON string via util.TableToJSON
     lua.get_global(lua_string!("util"));
     lua.get_field(-1, lua_string!("TableToJSON"));
-    lua.push_value(2); // push args table
+    lua.push_value(2);
     lua.pcall_ignore(1, 1);
     let args_json = lua.get_string(-1)
         .map(|s| s.to_string())
@@ -92,31 +83,38 @@ unsafe fn send_event(lua: State) -> i32 {
     0
 }
 
-// ─── Lua function: MultiServer.UpdatePlayerCount(count) ──
-
-#[lua_function]
-unsafe fn update_player_count(lua: State) -> i32 {
-    let player_count = lua.check_integer(1) as i32;
-
-    runtime::send_command(Command::UpdatePlayerCount { player_count });
-
-    0
-}
-
-// ─── Lua function: MultiServer.GetServerList() ──────────
-
 #[lua_function]
 unsafe fn get_server_list(_lua: State) -> i32 {
     runtime::send_command(Command::GetServerList);
     0
 }
 
-// ─── Lua function: MultiServer.GetNetworkCount() ─────
-/// Returns the last network-wide player total broadcast by the daemon.
+// ─── Lua function: MultiServer.GetNetworkPlayers() ────────
+/// Returns a Lua table decoded from the last received network-player mapping.
+/// Format: `{ { server_id="main", steam_ids={"76561198...", ...} }, ... }`
+/// The total network player count can be derived from `#entry.steam_ids`.
 #[lua_function]
-unsafe fn get_network_count(lua: State) -> i32 {
-    lua.push_integer(NETWORK_COUNT.load(Ordering::Relaxed) as isize);
-    1
+unsafe fn get_network_players(lua: State) -> i32 {
+    let json = NETWORK_PLAYERS_JSON.lock().unwrap().clone();
+    if json.is_empty() {
+        lua.new_table();
+        return 1;
+    }
+    lua.get_global(lua_string!("util"));
+    lua.get_field(-1, lua_string!("JSONToTable"));
+    lua.push_string(&json);
+    lua.pcall_ignore(1, 1);
+    1 // util table below is discarded with the frame
+}
+
+// ─── Lua function: MultiServer.RequestNetworkPlayers() ───
+/// Sends an explicit RPC request to the daemon for a fresh network-player
+/// mapping.  The result is delivered via the same
+/// `GetNetworkPlayers()` cache on the next Think tick.
+#[lua_function]
+unsafe fn request_network_players(_lua: State) -> i32 {
+    runtime::send_command(Command::GetNetworkPlayers);
+    0
 }
 
 // ─── Lua function: MultiServer.GetConnectedServers() ───
@@ -136,23 +134,41 @@ unsafe fn get_connected_servers(lua: State) -> i32 {
     1 // Lua runtime takes the top value; util below is discarded with the frame
 }
 
-// ─── Think hook: polls responses and fires Lua hooks ─────
-
 #[lua_function]
 unsafe fn think(lua: State) -> i32 {
-    // ── Sync player count ─────────────────────────────────
     lua.get_global(lua_string!("player"));
-    lua.get_field(-1, lua_string!("GetCount"));
-    lua.pcall_ignore(0, 1);
-    let count = lua.to_integer(-1) as i32;
-    lua.pop(); // result
-    lua.pop(); // player table
-    if count != LAST_PLAYER_COUNT.load(Ordering::Relaxed) {
-        LAST_PLAYER_COUNT.store(count, Ordering::Relaxed);
-        runtime::send_command(Command::UpdatePlayerCount { player_count: count });
+    lua.get_field(-1, lua_string!("GetAll"));
+    lua.pcall_ignore(0, 1);               // stack: [..., player_lib, players_list]
+    let list_idx = lua.get_top();
+    let count = lua.len(list_idx);
+    let mut current_sids: Vec<String> = Vec::with_capacity(count as usize);
+    for i in 1..=count {
+        lua.raw_geti(list_idx, i);                      // push ply
+        lua.get_field(-1, lua_string!("SteamID64"));    // push method
+        lua.push_value(-2);                             // push ply as self
+        lua.pcall_ignore(1, 1);                         // call :SteamID64() → sid
+        if let Some(sid) = lua.get_string(-1) {
+            let s = sid.to_string();
+            if !s.is_empty() && s != "0" {
+                current_sids.push(s);
+            }
+        }
+        lua.pop(); // pop sid
+        lua.pop(); // pop ply
+    }
+    lua.pop(); // pop players_list
+    lua.pop(); // pop player_lib
+
+    current_sids.sort_unstable();
+    {
+        let mut last = LAST_PLAYER_SIDS.lock().unwrap();
+        if *last != current_sids {
+            *last = current_sids.clone();
+            drop(last);
+            runtime::send_command(Command::UpdatePlayers { sids: current_sids });
+        }
     }
 
-    // ── Drain responses ─────────────────────────────────
     let responses = runtime::drain_responses();
 
     for resp in responses {
@@ -208,8 +224,10 @@ unsafe fn think(lua: State) -> i32 {
                 lua.pop(); // args_table
                 lua.pop(); // util table
             }
-            Response::NetworkCount { total } => {
-                NETWORK_COUNT.store(total, Ordering::Relaxed);
+            Response::NetworkPlayers { entries } => {
+                if let Ok(json) = serde_json::to_string(&entries) {
+                    *NETWORK_PLAYERS_JSON.lock().unwrap() = json;
+                }
             }
             Response::ServerList { servers } => {
                 crate::output::server_list_received(servers.len());
@@ -226,11 +244,7 @@ unsafe fn think(lua: State) -> i32 {
     0
 }
 
-// ─── Registration ────────────────────────────────────────
-
-/// Register all Lua functions. Called from gmod13_open.
 pub unsafe fn register(lua: State) {
-    // Create the MultiServer global table
     lua.new_table();
 
     lua.push_function(connect);
@@ -242,21 +256,20 @@ pub unsafe fn register(lua: State) {
     lua.push_function(send_event);
     lua.set_field(-2, lua_string!("SendEvent"));
 
-    lua.push_function(update_player_count);
-    lua.set_field(-2, lua_string!("UpdatePlayerCount"));
-
     lua.push_function(get_server_list);
     lua.set_field(-2, lua_string!("GetServerList"));
 
-    lua.push_function(get_network_count);
-    lua.set_field(-2, lua_string!("GetNetworkCount"));
+    lua.push_function(get_network_players);
+    lua.set_field(-2, lua_string!("GetNetworkPlayers"));
+
+    lua.push_function(request_network_players);
+    lua.set_field(-2, lua_string!("RequestNetworkPlayers"));
 
     lua.push_function(get_connected_servers);
     lua.set_field(-2, lua_string!("GetConnectedServers"));
 
     lua.set_global(lua_string!("MultiServer"));
 
-    // Register a Think hook to poll for responses each tick
     lua.get_global(lua_string!("hook"));
     lua.get_field(-1, lua_string!("Add"));
     lua.push_string("Think");
@@ -266,9 +279,7 @@ pub unsafe fn register(lua: State) {
     lua.pop(); // pop hook table
 }
 
-/// Unregister Lua functions. Called from gmod13_close.
 pub unsafe fn unregister(lua: State) {
-    // Remove the Think hook
     lua.get_global(lua_string!("hook"));
     lua.get_field(-1, lua_string!("Remove"));
     lua.push_string("Think");
