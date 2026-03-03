@@ -34,31 +34,41 @@ async fn run_app(
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut ticker = time::interval(Duration::from_millis(250));
+    let mut log_level = Level::INFO;
 
     loop {
         tokio::select! {
             // Periodic redraw
             _ = ticker.tick() => {
-                terminal.draw(|f| draw(f, &registry, &log_buffer))?;
+                terminal.draw(|f| draw(f, &registry, &log_buffer, log_level))?;
             }
 
             // Keyboard / mouse events
             maybe_event = events.next() => {
                 match maybe_event {
                     Some(Ok(Event::Key(key))) => {
-                        let quit = key.code == KeyCode::Char('q')
-                            || key.code == KeyCode::Esc
-                            || (key.code == KeyCode::Char('c')
-                                && key.modifiers.contains(KeyModifiers::CONTROL));
+                        let quit = key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL);
                         if quit {
                             return Ok(());
+                        }
+                        // Log level controls
+                        match key.code {
+                            KeyCode::Tab => {
+                                log_level = cycle_log_level(log_level);
+                            }
+                            KeyCode::Char('1') => log_level = Level::ERROR,
+                            KeyCode::Char('2') => log_level = Level::WARN,
+                            KeyCode::Char('3') => log_level = Level::INFO,
+                            KeyCode::Char('4') => log_level = Level::DEBUG,
+                            _ => {}
                         }
                     }
                     // Stream closed — shouldn't normally happen
                     None => break,
                     _ => {}
                 }
-                terminal.draw(|f| draw(f, &registry, &log_buffer))?;
+                terminal.draw(|f| draw(f, &registry, &log_buffer, log_level))?;
             }
         }
     }
@@ -68,7 +78,7 @@ async fn run_app(
 
 // ── Drawing ───────────────────────────────────────────────────────────────────
 
-fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer) {
+fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer, log_level: Level) {
     // Fetch once so layout height and rendered rows are always in sync.
     let servers = registry.list_servers_full();
 
@@ -101,8 +111,8 @@ fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer) {
         .areas(left_area);
 
     draw_servers(frame, servers_area, &servers);
-    draw_logs(frame, log_area, log_buffer);
-    draw_footer(frame, footer_area);
+    draw_logs(frame, log_area, log_buffer, log_level);
+    draw_footer(frame, footer_area, log_level);
 
     // Right column: players table fills the entire height
     draw_players(frame, right_area, &players);
@@ -110,11 +120,12 @@ fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer) {
 
 // ── Log panel ─────────────────────────────────────────────────────────────────
 
-fn draw_logs(frame: &mut Frame, area: Rect, log_buffer: &LogBuffer) {
+fn draw_logs(frame: &mut Frame, area: Rect, log_buffer: &LogBuffer, max_level: Level) {
     let buf = log_buffer.lock().unwrap();
 
     let lines: Vec<Line> = buf
         .iter()
+        .filter(|entry| entry.level <= max_level)
         .map(|entry| {
             let (level_label, level_color) = match entry.level {
                 Level::ERROR => ("ERROR", Color::Red),
@@ -153,8 +164,16 @@ fn draw_logs(frame: &mut Frame, area: Rect, log_buffer: &LogBuffer) {
     let inner_width  = area.width.saturating_sub(2);
     let inner_height = area.height.saturating_sub(2);
 
+    let level_label = match max_level {
+        Level::ERROR => "ERROR",
+        Level::WARN => "WARN",
+        Level::INFO => "INFO",
+        Level::DEBUG => "DEBUG",
+        Level::TRACE => "TRACE",
+    };
+
     let widget = Paragraph::new(lines)
-        .block(Block::bordered().title(" Daemon Log ").bold())
+        .block(Block::bordered().title(format!(" Daemon Log [{}] ", level_label)).bold())
         .wrap(Wrap { trim: false });
 
     // Scroll so the newest (last) lines are always visible at the bottom.
@@ -285,17 +304,64 @@ fn draw_servers(frame: &mut Frame, area: Rect, servers: &[crate::registry::Conne
 
 // ── Footer ────────────────────────────────────────────────────────────────────
 
-fn draw_footer(frame: &mut Frame, area: Rect) {
-    let line = Line::from(vec![
-        Span::styled(" q ", Style::default().fg(Color::Black).bg(Color::White)),
-        Span::raw(" quit  "),
-        Span::styled(" Ctrl+C ", Style::default().fg(Color::Black).bg(Color::White)),
-        Span::raw(" quit"),
-    ]);
+fn draw_footer(frame: &mut Frame, area: Rect, current_level: Level) {
+    let levels = [
+        (Level::ERROR, "1:Error"),
+        (Level::WARN, "2:Warn"),
+        (Level::INFO, "3:Info"),
+        (Level::DEBUG, "4:Debug"),
+    ];
+
+    let mut spans: Vec<Span> = Vec::new();
+    spans.push(Span::styled(" Log: ", Style::default().fg(Color::DarkGray)));
+
+    for (i, (level, label)) in levels.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        if *level <= current_level {
+            let bg_color = match *level {
+                Level::ERROR => Color::Red,
+                Level::WARN => Color::Yellow,
+                Level::INFO => Color::Green,
+                Level::DEBUG => Color::Cyan,
+                _ => Color::White,
+            };
+            spans.push(Span::styled(
+                format!(" {} ", label),
+                Style::default().fg(Color::Black).bg(bg_color),
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!(" {} ", label),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+    }
+
+    spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
+    spans.push(Span::styled(" Tab ", Style::default().fg(Color::Black).bg(Color::White)));
+    spans.push(Span::raw(" cycle  "));
+    spans.push(Span::styled(" Ctrl+C ", Style::default().fg(Color::Black).bg(Color::White)));
+    spans.push(Span::raw(" quit  "));
+    spans.push(Span::styled(" Ctrl+P Ctrl+Q ", Style::default().fg(Color::Black).bg(Color::White)));
+    spans.push(Span::raw(" detach docker"));
+
+    let line = Line::from(spans);
     frame.render_widget(Paragraph::new(line), area);
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn cycle_log_level(current: Level) -> Level {
+    match current {
+        Level::ERROR => Level::WARN,
+        Level::WARN => Level::INFO,
+        Level::INFO => Level::DEBUG,
+        Level::DEBUG => Level::ERROR,
+        Level::TRACE => Level::ERROR,
+    }
+}
 
 fn format_elapsed(d: Duration) -> String {
     let secs = d.as_secs();

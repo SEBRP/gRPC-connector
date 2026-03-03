@@ -2,8 +2,10 @@
 
 ## TODO
 
+- Logs werden nicht geschrieben auf den Host mounted pfad
+- tui improvements
+
 - Refactor the VibeCoded connector & daemon
-- clientseitiges grpc modul für administratoren / devs um direkt auf wichtige Sachen zuzugreifen ( unsere systeme so konfigurieren statt über das normale server backend? )
 - Polish the template Code parts
 - Crash on Map Change ? Debuggen
 - GM Hostname Tool soll Netzwerk PlayerCount anzeigen
@@ -14,16 +16,6 @@
 - Check FastDL possibilities (für einzelnen bestimmten content nutzen, sonst ws dl)
 - Split files into parts for fastdl
 - implement gluapack for Lua Files, serverweitig implementieren, billys Lizenz?
-
-### Sprechfunk
-
-- Sprechfunk Multiserver mit Modul ausprobieren
-  - nextbot als Client über den Voice Packets gespielt werden
-  - perhaps Networking direkt selbst machen statt Nextbot? + cl ui / hud
-  - gmcl dll für client to client streaming
-- addon für TS Integration anschauen ( steam workshop )
-- [gm 8 Bit](https://github.com/Meachamp/gm_8bit/)
-
 
 ## Multi Server Konzept
 

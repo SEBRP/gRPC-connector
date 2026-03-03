@@ -9,6 +9,8 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
+use crate::file_logger::FileLogger;
+
 #[derive(Debug, Clone)]
 pub struct LogEntry {
     pub timestamp: String,
@@ -20,13 +22,14 @@ pub struct LogEntry {
 pub type LogBuffer = Arc<Mutex<VecDeque<LogEntry>>>;
 
 pub struct LogCaptureLayer {
-    buffer:    LogBuffer,
-    max_lines: usize,
+    buffer:      LogBuffer,
+    file_logger: FileLogger,
+    max_lines:   usize,
 }
 
 impl LogCaptureLayer {
-    pub fn new(buffer: LogBuffer, max_lines: usize) -> Self {
-        Self { buffer, max_lines }
+    pub fn new(buffer: LogBuffer, file_logger: FileLogger, max_lines: usize) -> Self {
+        Self { buffer, file_logger, max_lines }
     }
 }
 
@@ -44,6 +47,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for LogCaptureLayer {
         let meta = event.metadata();
         let mut visitor = FieldVisitor::default();
         event.record(&mut visitor);
+
+        // Write to file immediately
+        self.file_logger.write(*meta.level(), &hms, &visitor.message, &visitor.fields);
 
         let entry = LogEntry {
             timestamp: hms,
