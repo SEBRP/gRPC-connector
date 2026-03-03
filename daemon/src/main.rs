@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod file_logger;
 mod log_capture;
 mod registry;
 mod server;
@@ -10,6 +11,7 @@ pub mod proto {
 }
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +21,7 @@ use tracing::{info, warn};
 use tracing_subscriber::prelude::*;
 
 use config::Config;
+use file_logger::FileLogger;
 use log_capture::{LogBuffer, LogCaptureLayer};
 use proto::multi_server_service_server::MultiServerServiceServer;
 use registry::Registry;
@@ -27,13 +30,15 @@ use server::MultiServerImpl;
 #[tokio::main]
 async fn main() -> Result<()> {
     let log_buffer: LogBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(250)));
+    let log_dir = PathBuf::from(std::env::var("MULTISERVER_LOG_DIR").unwrap_or_else(|_| "logs".to_string()));
+    let file_logger = FileLogger::new(log_dir);
 
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info".into()),
         )
-        .with(LogCaptureLayer::new(log_buffer.clone(), 250))
+        .with(LogCaptureLayer::new(log_buffer.clone(), file_logger, 250))
         .init();
 
     let config = Config::load("config.toml")?;
