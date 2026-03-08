@@ -1,7 +1,8 @@
 -- ─── Multi-Server Connector ────────────────────────────────────────────────
 pcall( function() require("sebrp_multiserver") end)
 
-if not MultiServer then
+-- deactivated
+if not MultiServer or true then
     print("[MultiServer] ERROR: Failed to load binary module (sebrp_multiserver)")
     return
 end

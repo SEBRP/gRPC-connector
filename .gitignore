@@ -1,4 +1,3 @@
-/servers
 daemon/certs
 daemon/logs
 *.dll
