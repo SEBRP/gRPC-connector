@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tonic              = { version = "0.12", features = ["transport", "tls"] }
-x509-parser        = "0.16"
-prost              = "0.13"
-prost-types        = "0.13"
+tonic              = { version = "0.14", features = ["transport", "tls-ring"] }
+tonic-prost        = "0.14"
+x509-parser        = "0.18"
+prost              = "0.14"
+prost-types        = "0.14"
 tokio              = { version = "1", features = ["full"] }
 tokio-stream       = { version = "0.1", features = ["net", "sync"] }
 dashmap            = "6"
@@ -18,10 +19,15 @@ serde              = { version = "1", features = ["derive"] }
 serde_json         = "1"
 anyhow             = "1"
 toml               = "0.8"
-ratatui            = { version = "0.29", features = ["unstable-rendered-line-info"] }
-crossterm          = { version = "0.28", features = ["event-stream"] }
+metrics            = "0.24"
+metrics-exporter-prometheus = { version = "0.18.1", default-features = false, features = ["http-listener"] }
+ratatui            = { version = "0.30", features = ["unstable-rendered-line-info"] }
+crossterm          = { version = "0.29", features = ["event-stream"] }
 chrono             = "0.4"
 
+# Shared library
+multi-server-shared = { path = "../../shared" }
+
 [build-dependencies]
-tonic-build = { version = "0.12", features = ["prost"] }
-protox = "0.7"
+tonic-prost-build = "0.14"
+protox = "0.9"

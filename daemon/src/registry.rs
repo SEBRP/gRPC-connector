@@ -79,11 +79,18 @@ impl Registry {
             player_steam_ids: Vec::new(),
         };
         self.servers.insert(session_id.clone(), entry);
+        metrics::counter!("grpc_registrations_total").increment(1);
+        metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
         session_id
     }
 
     pub fn unregister(&self, session_id: &str) -> bool {
-        self.servers.remove(session_id).is_some()
+        let removed = self.servers.remove(session_id).is_some();
+        if removed {
+            metrics::counter!("grpc_unregistrations_total").increment(1);
+            metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
+        }
+        removed
     }
 
     pub fn is_registered(&self, session_id: &str) -> bool {
@@ -106,6 +113,14 @@ impl Registry {
             if players_updated {
                 self.players_dirty.store(true, Ordering::Relaxed);
             }
+            metrics::counter!("grpc_heartbeats_total").increment(1);
+            metrics::gauge!("grpc_players_per_server", "server_id" => info.server_id.clone())
+                .set(info.player_count as f64);
+            metrics::gauge!("grpc_server_info",
+                "server_id" => info.server_id.clone(),
+                "map" => info.map.clone(),
+                "gamemode" => info.gamemode.clone(),
+            ).set(1.0);
             true
         } else {
             false
@@ -155,7 +170,10 @@ impl Registry {
             hook_name,
             args_json,
         };
-        self.event_tx.send(event).unwrap_or(0)
+        let count = self.event_tx.send(event).unwrap_or(0);
+        metrics::counter!("grpc_events_broadcast_total").increment(1);
+        metrics::gauge!("grpc_event_receivers").set(count as f64);
+        count
     }
 
     pub fn broadcast_network_players(&self) {
@@ -179,6 +197,7 @@ impl Registry {
 
         let total: usize = entries.iter().map(|e| e.steam_ids.len()).sum();
         let server_count = entries.len();
+        metrics::gauge!("grpc_total_players").set(total as f64);
         info!("Network players: {} across {} server(s)", total, server_count);
 
         let args_json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
@@ -243,6 +262,10 @@ impl Registry {
 
         for s in &stale {
             self.servers.remove(&s.session_id);
+        }
+        if !stale.is_empty() {
+            metrics::counter!("grpc_servers_reaped_total").increment(stale.len() as u64);
+            metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
         }
         stale
     }

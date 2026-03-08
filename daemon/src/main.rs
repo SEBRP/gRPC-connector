@@ -1,7 +1,5 @@
 mod auth;
 mod config;
-mod file_logger;
-mod log_capture;
 mod registry;
 mod server;
 mod tui;
@@ -10,9 +8,7 @@ pub mod proto {
     tonic::include_proto!("multiserver");
 }
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -21,24 +17,25 @@ use tracing::{info, warn};
 use tracing_subscriber::prelude::*;
 
 use config::Config;
-use file_logger::FileLogger;
-use log_capture::{LogBuffer, LogCaptureLayer};
+use multi_server_shared::file_logger;
+use multi_server_shared::log_buffer::{LogBuffer, TuiLogLayer};
 use proto::multi_server_service_server::MultiServerServiceServer;
 use registry::Registry;
 use server::MultiServerImpl;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let log_buffer: LogBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(250)));
+    let log_buffer = LogBuffer::new();
     let log_dir = PathBuf::from(std::env::var("MULTISERVER_LOG_DIR").unwrap_or_else(|_| "logs".to_string()));
-    let file_logger = FileLogger::new(log_dir);
+    let file_logger = file_logger::spawn_file_logger(log_dir);
 
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info".into()),
         )
-        .with(LogCaptureLayer::new(log_buffer.clone(), file_logger, 250))
+        .with(TuiLogLayer::new(log_buffer.clone()))
+        .with(file_logger::FileLogLayer::new(file_logger))
         .init();
 
     let config = Config::load("config.toml")?;
@@ -47,6 +44,15 @@ async fn main() -> Result<()> {
 
     info!("Daemon Config Loaded");
     info!("Starting gRPC server on {listen_addr}");
+
+    if let Some(ref bind) = config.server.metrics_bind {
+        let addr: std::net::SocketAddr = bind.parse()?;
+        metrics_exporter_prometheus::PrometheusBuilder::new()
+            .with_http_listener(addr)
+            .install()
+            .expect("Failed to install Prometheus exporter");
+        info!("Prometheus metrics on http://{addr}/metrics");
+    }
 
     let registry = Registry::new(256);
 

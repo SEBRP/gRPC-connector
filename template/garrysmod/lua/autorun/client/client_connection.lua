@@ -9,10 +9,13 @@ end
 print("[MultiServer] Binary module loaded successfully")
 
 -- ─── Configuration ───────────────────────────────────────────────────────────
-local DAEMON_ADDRESS   = "127.0.0.1:50051"
-local SERVER_ID        = "{{SERVER_ID}}"
-local DISPLAY_NAME     = SERVER_ID .. " - Client"
-local MAX_PLAYERS      = 64
+-- Read from environment variables when available (Docker / startup scripts),
+-- fall back to hardcoded defaults.  GLua's os.getenv is removed for security,
+-- so we use a helper provided by the Rust binary module.
+local DAEMON_ADDRESS   = MultiServer.GetEnv("MULTISERVER_DAEMON_ADDR")   or "127.0.0.1:50051"
+local SERVER_ID        = MultiServer.GetEnv("MULTISERVER_SERVER_ID")     or "{{SERVER_ID}}"
+local DISPLAY_NAME     = GetHostName()
+local MAX_PLAYERS      = game.MaxPlayers()
 
 -- Paths to the mTLS certificates (relative to the garrysmod/ folder)
 -- Generated with: bash gen_certs.sh <server_id> --deploy <server_dir>

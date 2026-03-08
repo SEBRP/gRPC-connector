@@ -1,21 +1,88 @@
+﻿use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, EventStream, KeyCode, KeyModifiers};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use tokio_stream::StreamExt;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style, Stylize},
-    text::{Line, Span},
-    widgets::{Block, Cell, Paragraph, Row, Table, Wrap},
+    style::{Color, Style, Stylize},
+    text::Span,
+    widgets::{Block, Cell, Row, Table},
     DefaultTerminal, Frame,
 };
 use tokio::time;
 use tracing::Level;
 
-use crate::log_capture::LogBuffer;
+use multi_server_shared::log_buffer::{LogBuffer, LogEntry};
+use multi_server_shared::tui as shared_tui;
 use crate::registry::Registry;
 
-// ── Entry point ───────────────────────────────────────────────────────────────
+const MAX_LOG_LINES: usize = 2000;
+
+// -- Panel focus ---------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Servers,
+    Logs,
+}
+
+impl Panel {
+    fn next(self) -> Self {
+        match self {
+            Panel::Servers => Panel::Logs,
+            Panel::Logs => Panel::Servers,
+        }
+    }
+}
+
+// -- App state -----------------------------------------------------------------
+
+struct App {
+    registry: Registry,
+    log_buffer: LogBuffer,
+    logs: VecDeque<LogEntry>,
+    log_level: Level,
+    log_scroll: usize,
+    auto_scroll: bool,
+    focused: Panel,
+}
+
+impl App {
+    fn new(registry: Registry, log_buffer: LogBuffer) -> Self {
+        Self {
+            registry,
+            log_buffer,
+            logs: VecDeque::with_capacity(MAX_LOG_LINES),
+            log_level: Level::INFO,
+            log_scroll: 0,
+            auto_scroll: true,
+            focused: Panel::Servers,
+        }
+    }
+
+    fn tick(&mut self) {
+        self.log_buffer.drain_into(&mut self.logs, MAX_LOG_LINES);
+    }
+
+    fn scroll_up(&mut self) {
+        self.log_scroll = self.log_scroll.saturating_sub(1);
+        self.auto_scroll = false;
+    }
+
+    fn scroll_down(&mut self) {
+        self.log_scroll = self.log_scroll.saturating_add(1);
+    }
+
+    fn focus_next(&mut self) {
+        self.focused = self.focused.next();
+        if self.focused != Panel::Logs {
+            self.auto_scroll = true;
+        }
+    }
+}
+
+// -- Entry point ---------------------------------------------------------------
 
 /// Initialise the terminal, run the TUI event loop, then restore the terminal.
 pub async fn run(registry: Registry, log_buffer: LogBuffer) -> anyhow::Result<()> {
@@ -25,7 +92,7 @@ pub async fn run(registry: Registry, log_buffer: LogBuffer) -> anyhow::Result<()
     result
 }
 
-// ── App loop ──────────────────────────────────────────────────────────────────
+// -- App loop ------------------------------------------------------------------
 
 async fn run_app(
     mut terminal: DefaultTerminal,
@@ -34,55 +101,73 @@ async fn run_app(
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut ticker = time::interval(Duration::from_millis(250));
-    let mut log_level = Level::INFO;
+    let mut app = App::new(registry, log_buffer);
 
     loop {
         tokio::select! {
-            // Periodic redraw
             _ = ticker.tick() => {
-                terminal.draw(|f| draw(f, &registry, &log_buffer, log_level))?;
+                app.tick();
+                terminal.draw(|f| draw(f, &app))?;
             }
 
-            // Keyboard / mouse events
             maybe_event = events.next() => {
                 match maybe_event {
                     Some(Ok(Event::Key(key))) => {
-                        let quit = key.code == KeyCode::Char('c')
-                            && key.modifiers.contains(KeyModifiers::CONTROL);
-                        if quit {
+                        if key.kind != KeyEventKind::Press {
+                            continue;
+                        }
+
+                        // Quit
+                        if key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL)
+                        {
                             return Ok(());
                         }
-                        // Log level controls
+
                         match key.code {
-                            KeyCode::Tab => {
-                                log_level = cycle_log_level(log_level);
+                            // Panel focus
+                            KeyCode::Tab => app.focus_next(),
+
+                            // Navigation (only affects logs when focused)
+                            KeyCode::Up | KeyCode::Char('k')
+                                if app.focused == Panel::Logs =>
+                            {
+                                app.scroll_up();
                             }
-                            KeyCode::Char('1') => log_level = Level::ERROR,
-                            KeyCode::Char('2') => log_level = Level::WARN,
-                            KeyCode::Char('3') => log_level = Level::INFO,
-                            KeyCode::Char('4') => log_level = Level::DEBUG,
+                            KeyCode::Down | KeyCode::Char('j')
+                                if app.focused == Panel::Logs =>
+                            {
+                                app.scroll_down();
+                            }
+                            KeyCode::End if app.focused == Panel::Logs => {
+                                app.auto_scroll = true;
+                            }
+
+                            // Log level controls (always active)
+                            KeyCode::Char('1') => app.log_level = Level::ERROR,
+                            KeyCode::Char('2') => app.log_level = Level::WARN,
+                            KeyCode::Char('3') => app.log_level = Level::INFO,
+                            KeyCode::Char('4') => app.log_level = Level::DEBUG,
+
                             _ => {}
                         }
                     }
-                    // Stream closed — shouldn't normally happen
                     None => break,
                     _ => {}
                 }
-                terminal.draw(|f| draw(f, &registry, &log_buffer, log_level))?;
+                app.tick();
+                terminal.draw(|f| draw(f, &app))?;
             }
         }
     }
 
     Ok(())
 }
+// -- Drawing -------------------------------------------------------------------
 
-// ── Drawing ───────────────────────────────────────────────────────────────────
+fn draw(frame: &mut Frame, app: &App) {
+    let servers = app.registry.list_servers_full();
 
-fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer, log_level: Level) {
-    // Fetch once so layout height and rendered rows are always in sync.
-    let servers = registry.list_servers_full();
-
-    // Build flat player list: (sid64, server_id)
     let players: Vec<(String, String)> = servers
         .iter()
         .flat_map(|s| {
@@ -93,15 +178,12 @@ fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer, log_leve
         })
         .collect();
 
-    // Height for the servers table: border(2) + header(1) + rows (min 1)
     let servers_h = (3 + servers.len().max(1)) as u16;
 
-    // Outer split: left column (servers + log) | right column (players, full height)
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
             .areas(frame.area());
 
-    // Left column: servers table (fixed height) + log (fills rest) + footer
     let [servers_area, log_area, footer_area] =
         Layout::vertical([
             Constraint::Length(servers_h),
@@ -110,80 +192,28 @@ fn draw(frame: &mut Frame, registry: &Registry, log_buffer: &LogBuffer, log_leve
         ])
         .areas(left_area);
 
-    draw_servers(frame, servers_area, &servers);
-    draw_logs(frame, log_area, log_buffer, log_level);
-    draw_footer(frame, footer_area, log_level);
-
-    // Right column: players table fills the entire height
+    draw_servers(frame, servers_area, &servers, app.focused == Panel::Servers);
+    draw_logs(frame, log_area, app);
+    draw_footer(frame, footer_area, app);
     draw_players(frame, right_area, &players);
 }
 
-// ── Log panel ─────────────────────────────────────────────────────────────────
+// -- Log panel -----------------------------------------------------------------
 
-fn draw_logs(frame: &mut Frame, area: Rect, log_buffer: &LogBuffer, max_level: Level) {
-    let buf = log_buffer.lock().unwrap();
-
-    let lines: Vec<Line> = buf
-        .iter()
-        .filter(|entry| entry.level <= max_level)
-        .map(|entry| {
-            let (level_label, level_color) = match entry.level {
-                Level::ERROR => ("ERROR", Color::Red),
-                Level::WARN  => ("WARN ", Color::Yellow),
-                Level::INFO  => ("INFO ", Color::Green),
-                Level::DEBUG => ("DEBUG", Color::Cyan),
-                Level::TRACE => ("TRACE", Color::White),
-            };
-
-            let mut spans = vec![
-                Span::styled(
-                    format!("{} ", entry.timestamp),
-                    Style::default().fg(Color::DarkGray),
-                ),
-                Span::styled(
-                    format!("{level_label} "),
-                    Style::default()
-                        .fg(level_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(entry.message.clone()),
-            ];
-
-            if !entry.fields.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {}", entry.fields),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-
-            Line::from(spans)
-        })
-        .collect();
-    drop(buf);
-
-    let inner_width  = area.width.saturating_sub(2);
-    let inner_height = area.height.saturating_sub(2);
-
-    let level_label = match max_level {
-        Level::ERROR => "ERROR",
-        Level::WARN => "WARN",
-        Level::INFO => "INFO",
-        Level::DEBUG => "DEBUG",
-        Level::TRACE => "TRACE",
-    };
-
-    let widget = Paragraph::new(lines)
-        .block(Block::bordered().title(format!(" Daemon Log [{}] ", level_label)).bold())
-        .wrap(Wrap { trim: false });
-
-    // Scroll so the newest (last) lines are always visible at the bottom.
-    let total_rows = widget.line_count(inner_width) as u16;
-    let scroll = total_rows.saturating_sub(inner_height);
-
-    frame.render_widget(widget.scroll((scroll, 0)), area);
+fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
+    shared_tui::draw_tracing_log_panel(
+        frame,
+        area,
+        "Daemon Log",
+        app.focused == Panel::Logs,
+        &app.logs,
+        app.log_level,
+        app.auto_scroll,
+        app.log_scroll,
+    );
 }
 
-// ── Player mapping table ───────────────────────────────────────────────────
+// -- Player mapping table ------------------------------------------------------
 
 fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
     let count = players.len();
@@ -214,11 +244,7 @@ fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
         rows
     };
 
-    // SteamID64 is always 17 digits
-    let widths = [
-        Constraint::Length(10),
-        Constraint::Length(17),
-    ];
+    let widths = [Constraint::Length(10), Constraint::Length(17)];
 
     let title = format!(" Players ({count}) ");
     let table = Table::new(display_rows, widths)
@@ -227,13 +253,17 @@ fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
 
     frame.render_widget(table, area);
 }
+// -- Server table --------------------------------------------------------------
 
-// ── Server table ──────────────────────────────────────────────────────────────
-
-fn draw_servers(frame: &mut Frame, area: Rect, servers: &[crate::registry::ConnectedServer]) {
+fn draw_servers(
+    frame: &mut Frame,
+    area: Rect,
+    servers: &[crate::registry::ConnectedServer],
+    focused: bool,
+) {
     let now = Instant::now();
-
     let server_count = servers.len();
+    let border_color = shared_tui::focused_border_color(focused);
 
     let header = Row::new([
         Cell::from("Server ID").style(Style::default().fg(Color::Yellow).bold()),
@@ -250,12 +280,8 @@ fn draw_servers(frame: &mut Frame, area: Rect, servers: &[crate::registry::Conne
         .iter()
         .map(|s| {
             let elapsed = now.duration_since(s.last_heartbeat);
-            let hb_str = format_elapsed(elapsed);
-            let hb_color = if elapsed.as_secs() > 25 {
-                Color::Red
-            } else {
-                Color::Green
-            };
+            let hb_str = shared_tui::format_elapsed(elapsed);
+            let hb_color = shared_tui::staleness_color(elapsed, 25, 25);
 
             let players = format!("{}/{}", s.player_count, s.max_players);
             let player_color = if s.player_count > 0 {
@@ -276,9 +302,8 @@ fn draw_servers(frame: &mut Frame, area: Rect, servers: &[crate::registry::Conne
         })
         .collect();
 
-    // If there are no servers, show a placeholder row
     let display_rows: Vec<Row> = if rows.is_empty() {
-        vec![Row::new([Cell::from("— no servers connected —")
+        vec![Row::new([Cell::from("--- no servers connected ---")
             .style(Style::default().fg(Color::DarkGray))])]
     } else {
         rows
@@ -297,77 +322,22 @@ fn draw_servers(frame: &mut Frame, area: Rect, servers: &[crate::registry::Conne
     let title = format!(" Connected Servers ({server_count}) ");
     let table = Table::new(display_rows, widths)
         .header(header)
-        .block(Block::bordered().title(title).bold());
+        .block(
+            Block::bordered()
+                .title(title)
+                .bold()
+                .border_style(Style::default().fg(border_color)),
+        );
 
     frame.render_widget(table, area);
 }
 
-// ── Footer ────────────────────────────────────────────────────────────────────
+// -- Footer --------------------------------------------------------------------
 
-fn draw_footer(frame: &mut Frame, area: Rect, current_level: Level) {
-    let levels = [
-        (Level::ERROR, "1:Error"),
-        (Level::WARN, "2:Warn"),
-        (Level::INFO, "3:Info"),
-        (Level::DEBUG, "4:Debug"),
-    ];
-
-    let mut spans: Vec<Span> = Vec::new();
-    spans.push(Span::styled(" Log: ", Style::default().fg(Color::DarkGray)));
-
-    for (i, (level, label)) in levels.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw(" "));
-        }
-        if *level <= current_level {
-            let bg_color = match *level {
-                Level::ERROR => Color::Red,
-                Level::WARN => Color::Yellow,
-                Level::INFO => Color::Green,
-                Level::DEBUG => Color::Cyan,
-                _ => Color::White,
-            };
-            spans.push(Span::styled(
-                format!(" {} ", label),
-                Style::default().fg(Color::Black).bg(bg_color),
-            ));
-        } else {
-            spans.push(Span::styled(
-                format!(" {} ", label),
-                Style::default().fg(Color::DarkGray),
-            ));
-        }
-    }
-
-    spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-    spans.push(Span::styled(" Tab ", Style::default().fg(Color::Black).bg(Color::White)));
-    spans.push(Span::raw(" cycle  "));
-    spans.push(Span::styled(" Ctrl+C ", Style::default().fg(Color::Black).bg(Color::White)));
-    spans.push(Span::raw(" quit  "));
-    spans.push(Span::styled(" Ctrl+P Ctrl+Q ", Style::default().fg(Color::Black).bg(Color::White)));
-    spans.push(Span::raw(" detach docker"));
-
-    let line = Line::from(spans);
-    frame.render_widget(Paragraph::new(line), area);
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-fn cycle_log_level(current: Level) -> Level {
-    match current {
-        Level::ERROR => Level::WARN,
-        Level::WARN => Level::INFO,
-        Level::INFO => Level::DEBUG,
-        Level::DEBUG => Level::ERROR,
-        Level::TRACE => Level::ERROR,
-    }
-}
-
-fn format_elapsed(d: Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 60 {
-        format!("{secs}s ago")
-    } else {
-        format!("{}m{}s ago", secs / 60, secs % 60)
-    }
+fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let mut extra: Vec<Span> = Vec::new();
+    extra.extend(shared_tui::keybind("Tab", "panel"));
+    extra.extend(shared_tui::keybind("^|v", "scroll"));
+    extra.extend(shared_tui::common_keybinds());
+    shared_tui::draw_log_level_bar(frame, area, app.log_level, extra);
 }

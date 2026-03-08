@@ -244,6 +244,24 @@ unsafe fn think(lua: State) -> i32 {
     0
 }
 
+/// MultiServer.GetEnv(name) -> string|nil
+/// Reads an OS environment variable.  Returns nil when unset.
+/// GLua's os.getenv is removed for security — this exposes it from native code.
+#[lua_function]
+unsafe fn get_env(lua: State) -> i32 {
+    let name = lua.check_string(1).to_string();
+    match std::env::var(&name) {
+        Ok(val) => {
+            lua.push_string(&val);
+            1
+        }
+        Err(_) => {
+            lua.push_nil();
+            1
+        }
+    }
+}
+
 pub unsafe fn register(lua: State) {
     lua.new_table();
 
@@ -267,6 +285,9 @@ pub unsafe fn register(lua: State) {
 
     lua.push_function(get_connected_servers);
     lua.set_field(-2, lua_string!("GetConnectedServers"));
+
+    lua.push_function(get_env);
+    lua.set_field(-2, lua_string!("GetEnv"));
 
     lua.set_global(lua_string!("MultiServer"));
 

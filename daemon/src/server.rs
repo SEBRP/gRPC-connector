@@ -150,6 +150,7 @@ impl MultiServerService for MultiServerImpl {
 
         let label = self.registry.label_for_session(&req.session_id);
         info!("Started Listening - {label}");
+        metrics::counter!("grpc_subscriptions_total").increment(1);
 
         let rx = self.registry.subscribe();
         let session_id = req.session_id.clone();
