@@ -18,7 +18,7 @@ FROM rust:1.93-slim-bookworm AS builder
 # protox is a pure-Rust protoc implementation, so no system protobuf tools
 # are required.  pkg-config is needed in case any transitive dep links a C lib.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends pkg-config openssh-client git \
+ && apt-get install -y --no-install-recommends pkg-config git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -31,14 +31,12 @@ COPY daemon/ daemon/
 
 WORKDIR /build/daemon
 
-# Set up SSH and compile in a single RUN command (secrets only available within the RUN they're mounted)
-RUN --mount=type=secret,id=ssh_key \
-    mkdir -p ~/.ssh && \
-    ssh-keyscan -H github.com >> ~/.ssh/known_hosts 2>/dev/null && \
-    cp /run/secrets/ssh_key ~/.ssh/id_rsa && \
-    chmod 600 ~/.ssh/id_rsa && \
-    git config --global url."git@github.com:".insteadOf "https://github.com/" && \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release
+# Set up git credentials and compile a release binary
+RUN --mount=type=secret,id=git_token \
+    git config --global credential.helper store && \
+    echo "https://x-access-token:$(cat /run/secrets/git_token)@github.com" > ~/.git-credentials && \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release && \
+    rm ~/.git-credentials
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Stage 2 — Runtime
