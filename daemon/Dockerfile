@@ -29,21 +29,16 @@ COPY proto/ proto/
 # Copy the daemon crate
 COPY daemon/ daemon/
 
-# Set up SSH for private repos
+WORKDIR /build/daemon
+
+# Set up SSH and compile in a single RUN command (secrets only available within the RUN they're mounted)
 RUN --mount=type=secret,id=ssh_key \
     mkdir -p ~/.ssh && \
-    ssh-keyscan -H github.com >> ~/.ssh/known_hosts && \
+    ssh-keyscan -H github.com >> ~/.ssh/known_hosts 2>/dev/null && \
     cp /run/secrets/ssh_key ~/.ssh/id_rsa && \
     chmod 600 ~/.ssh/id_rsa && \
     git config --global url."git@github.com:".insteadOf "https://github.com/" && \
-    git config --global url.ssh://git@github.com/.insteadOf https://github.com/
-
-WORKDIR /build/daemon
-
-# Compile a release binary
-RUN --mount=type=secret,id=ssh_key \
-    CARGO_NET_GIT_FETCH_WITH_CLI=true \
-    cargo build --release
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Stage 2 — Runtime
