@@ -9,14 +9,8 @@
 daemon/target/
 connector/target/
 
-# ── Game server installs (large, not needed for the daemon image) ─────────────
-servers/
-
 # ── Connector (not part of the daemon build) ─────────────────────────────────
 connector/
-
-# ── Template directory ────────────────────────────────────────────────────────
-template/
 
 # ── Private key files — NEVER bake these into an image layer ─────────────────
 # (they are mounted at runtime via docker-compose volumes)
