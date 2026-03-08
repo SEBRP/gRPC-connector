@@ -17,8 +17,8 @@ use tracing::{info, warn};
 use tracing_subscriber::prelude::*;
 
 use config::Config;
-use multi_server_shared::file_logger;
-use multi_server_shared::log_buffer::{LogBuffer, TuiLogLayer};
+use multi_server_common::file_logger;
+use multi_server_common::log_buffer::{LogBuffer, TuiLogLayer};
 use proto::multi_server_service_server::MultiServerServiceServer;
 use registry::Registry;
 use server::MultiServerImpl;
