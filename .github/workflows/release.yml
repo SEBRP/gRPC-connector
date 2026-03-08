@@ -27,6 +27,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Configure SSH for private repos
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H github.com >> ~/.ssh/known_hosts
+          echo "$SSH_DEPLOY_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          git config --global url."git@github.com:".insteadOf "https://github.com/"
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.MULTISERVER_COMMON_DEPLOY_KEY }}
+
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
 
@@ -37,9 +47,13 @@ jobs:
 
       - name: Build 32-bit
         run: cd connector && cargo build --release --target i686-unknown-linux-gnu
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
 
       - name: Build 64-bit
         run: cd connector && cargo build --release --target x86_64-unknown-linux-gnu
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
 
       - name: Strip debug symbols
         run: |
@@ -70,6 +84,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Configure SSH for private repos
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H github.com >> ~/.ssh/known_hosts
+          echo "$SSH_DEPLOY_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          git config --global url."git@github.com:".insteadOf "https://github.com/"
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.MULTISERVER_COMMON_DEPLOY_KEY }}
+
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
         with:
@@ -77,9 +101,13 @@ jobs:
 
       - name: Build 64-bit
         run: cd connector && cargo build --release --target x86_64-pc-windows-msvc
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
 
       - name: Build 32-bit
         run: cd connector && cargo build --release --target i686-pc-windows-msvc
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
 
       - name: Rename binaries
         shell: bash
@@ -110,8 +138,14 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build Docker image
-        # Build context is the workspace root so the Dockerfile can reach proto/
-        run: docker build -f daemon/Dockerfile -t multiserver-daemon:latest .
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: daemon/Dockerfile
+          tags: multiserver-daemon:latest
+          load: true
+          secrets: |
+            ssh_key=${{ secrets.MULTISERVER_COMMON_DEPLOY_KEY }}
 
       - name: Save Docker image as tarball
         run: docker save multiserver-daemon:latest | gzip > multiserver-daemon.tar.gz

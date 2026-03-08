@@ -18,7 +18,7 @@ FROM rust:1.93-slim-bookworm AS builder
 # protox is a pure-Rust protoc implementation, so no system protobuf tools
 # are required.  pkg-config is needed in case any transitive dep links a C lib.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends pkg-config \
+ && apt-get install -y --no-install-recommends pkg-config openssh-client git \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -29,10 +29,21 @@ COPY proto/ proto/
 # Copy the daemon crate
 COPY daemon/ daemon/
 
+# Set up SSH for private repos
+RUN --mount=type=secret,id=ssh_key \
+    mkdir -p ~/.ssh && \
+    ssh-keyscan -H github.com >> ~/.ssh/known_hosts && \
+    cp /run/secrets/ssh_key ~/.ssh/id_rsa && \
+    chmod 600 ~/.ssh/id_rsa && \
+    git config --global url."git@github.com:".insteadOf "https://github.com/" && \
+    git config --global url.ssh://git@github.com/.insteadOf https://github.com/
+
 WORKDIR /build/daemon
 
 # Compile a release binary
-RUN cargo build --release
+RUN --mount=type=secret,id=ssh_key \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    cargo build --release
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Stage 2 — Runtime
