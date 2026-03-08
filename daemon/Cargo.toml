@@ -26,7 +26,7 @@ crossterm          = { version = "0.29", features = ["event-stream"] }
 chrono             = "0.4"
 
 # Shared library
-multi-server-common = { path = "../../common" }
+multi-server-common = { git = "https://github.com/SEBRP/multi-server-common.git", branch = "main" }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
