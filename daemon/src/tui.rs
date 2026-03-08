@@ -13,8 +13,8 @@ use ratatui::{
 use tokio::time;
 use tracing::Level;
 
-use multi_server_shared::log_buffer::{LogBuffer, LogEntry};
-use multi_server_shared::tui as shared_tui;
+use multi_server_common::log_buffer::{LogBuffer, LogEntry};
+use multi_server_common::tui as shared_tui;
 use crate::registry::Registry;
 
 const MAX_LOG_LINES: usize = 2000;
