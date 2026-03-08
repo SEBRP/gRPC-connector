@@ -7,6 +7,15 @@
 ::  Edit the line below to configure your server
 :: ================================================================
 
+:: ================================================================
+::  Environment variables (read by the binary modules at runtime)
+::  Uncomment and set these to override the Lua-level defaults.
+:: ================================================================
+:: set MULTISERVER_DAEMON_ADDR=127.0.0.1:50051
+:: set MULTISERVER_SERVER_ID=my_server
+:: set VOICE_RELAY_ADDR=127.0.0.1
+:: set VOICE_RELAY_PORT=4000
+
 start srcds.exe ^
     -condebug ^
     -console ^

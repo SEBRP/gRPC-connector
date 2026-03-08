@@ -11,6 +11,8 @@ pub struct Config {
 #[derive(Debug, Deserialize, Clone)]
 pub struct ServerConfig {
     pub listen_addr: String,
+    /// Optional Prometheus metrics endpoint (e.g. "0.0.0.0:9100")
+    pub metrics_bind: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

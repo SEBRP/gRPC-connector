@@ -13,7 +13,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  Stage 1 — Builder
 # ─────────────────────────────────────────────────────────────────────────────
-FROM rust:1-slim-bookworm AS builder
+FROM rust:1.93-slim-bookworm AS builder
 
 # protox is a pure-Rust protoc implementation, so no system protobuf tools
 # are required.  pkg-config is needed in case any transitive dep links a C lib.
@@ -62,5 +62,7 @@ USER appuser
 
 # gRPC port (matches listen_addr in config.toml)
 EXPOSE 50051
+# Prometheus metrics (HTTP)
+EXPOSE 9100/tcp
 
 ENTRYPOINT ["/app/daemon"]
