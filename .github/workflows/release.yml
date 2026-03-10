@@ -137,6 +137,10 @@ jobs:
           context: .
           file: daemon/Dockerfile
           push: true
+          platforms: linux/amd64
+          provenance: false
+          # optionally (if you see sbom artifacts show up)
+          sbom: false
           tags: |
             ghcr.io/sebrp/multiserver-daemon:latest
             ghcr.io/sebrp/multiserver-daemon:${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
