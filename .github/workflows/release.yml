@@ -39,6 +39,11 @@ jobs:
         with:
           targets: i686-unknown-linux-gnu,x86_64-unknown-linux-gnu
 
+      - name: Update multi-server-common
+        run: cd connector && cargo update -p multi-server-common
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
+
       - name: Build 32-bit
         run: cd connector && cargo build --release --target i686-unknown-linux-gnu
         env:
@@ -85,6 +90,11 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           targets: i686-pc-windows-msvc,x86_64-pc-windows-msvc
+
+      - name: Update multi-server-common
+        run: cd connector && cargo update -p multi-server-common
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
 
       - name: Build 64-bit
         run: cd connector && cargo build --release --target x86_64-pc-windows-msvc
