@@ -27,10 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up git credentials for private repos
-        run: |
-          git config --global credential.helper store
-          echo "https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
+      - name: Configure git credentials
+        run: git config --global url."https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
 
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
@@ -79,11 +77,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up git credentials for private repos
-        run: |
-          git config --global credential.helper store
-          Add-Content -Path "$env:USERPROFILE\.git-credentials" -Value "https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com"
-        shell: pwsh
+      - name: Configure git credentials
+        run: git config --global url."https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -146,36 +141,6 @@ jobs:
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           body: |
-            ## � Certificate Setup (`gen_certs.sh`)
-
-            Download `gen_certs.sh` from this release and run it with `bash` (requires `openssl` in PATH).
-
-            ### Generate the CA and daemon server cert (run once)
-            ```bash
-            bash gen_certs.sh
-            ```
-            This creates a `daemon/certs/` folder with:
-            - `ca.crt` / `ca.key` — your certificate authority ⚠️ keep `ca.key` secret
-            - `server.crt` / `server.key` — the daemon's TLS identity
-
-            ### Onboard a game server
-            ```bash
-            bash gen_certs.sh <server_id>
-            ```
-            Generates `daemon/certs/servers/<server_id>.crt` and `.key`, signed by the CA.
-            Then copy these three files to the game server's `garrysmod/` directory:
-            ```
-            daemon/certs/ca.crt              → garrysmod/multiserver_ca.crt
-            daemon/certs/servers/<id>.crt    → garrysmod/multiserver_client.crt
-            daemon/certs/servers/<id>.key    → garrysmod/multiserver_client.key  ⚠️ keep secret
-            ```
-            Or let the script deploy automatically to a local server directory:
-            ```bash
-            bash gen_certs.sh <server_id> --deploy <path/to/server>
-            ```
-
-            ---
-
             ## 🐳 Running the Daemon
 
             ### 1 — Load the image
