@@ -20,8 +20,6 @@ services:
     environment:
       # Adjust log level: error | warn | info | debug | trace
       RUST_LOG: info
-      # Log directory for file output (organized as YYYY/MM/DD.log)
-      MULTISERVER_LOG_DIR: /app/logs
 
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c 'cat < /dev/null > /dev/tcp/localhost/50051'"]

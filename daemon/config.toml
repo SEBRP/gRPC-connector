@@ -18,3 +18,7 @@ client_ca_path = "certs/ca.crt"
 [health]
 # Seconds before a server is considered dead if no heartbeat received
 heartbeat_timeout_secs = 30
+
+[logging]
+# Directory for daily log files (YYYY/MM/DD.log)
+log_dir = "logs"

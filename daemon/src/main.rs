@@ -25,8 +25,11 @@ use server::MultiServerImpl;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let config_path = multi_server_common::config::resolve_config_path("config.toml");
+
     let log_buffer = LogBuffer::new();
-    let log_dir = PathBuf::from(std::env::var("MULTISERVER_LOG_DIR").unwrap_or_else(|_| "logs".to_string()));
+    let config: Config = multi_server_common::config::load_config(&config_path)?;
+    let log_dir = PathBuf::from(&config.logging.log_dir);
     let file_logger = file_logger::spawn_file_logger(log_dir);
 
     tracing_subscriber::registry()
@@ -38,7 +41,6 @@ async fn main() -> Result<()> {
         .with(file_logger::FileLogLayer::new(file_logger))
         .init();
 
-    let config = Config::load("config.toml")?;
     let listen_addr = config.server.listen_addr.parse()?;
     let heartbeat_timeout = Duration::from_secs(config.health.heartbeat_timeout_secs);
 

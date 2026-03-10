@@ -67,6 +67,5 @@ USER appuser
 # gRPC port (matches listen_addr in config.toml)
 EXPOSE 50051
 # Prometheus metrics (HTTP)
-EXPOSE 9100/tcp
 
 ENTRYPOINT ["/app/daemon"]

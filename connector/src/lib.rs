@@ -13,12 +13,12 @@ pub mod proto {
 
 #[gmod13_open]
 unsafe fn gmod13_open(lua: gmod::lua::State) -> i32 {
-    output::info("Connector loaded — seb-roleplay.de");
-
+    
     runtime::start();
-
+    
     lua_api::register(lua);
-
+    
+    output::info("Version {} loaded!", env!("CARGO_PKG_VERSION"));
     0
 }
 
