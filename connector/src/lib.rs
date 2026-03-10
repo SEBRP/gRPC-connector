@@ -18,7 +18,7 @@ unsafe fn gmod13_open(lua: gmod::lua::State) -> i32 {
     
     lua_api::register(lua);
     
-    output::info("Version {} loaded!", env!("CARGO_PKG_VERSION"));
+    output::info(concat!("Version ", env!("CARGO_PKG_VERSION"), " loaded!"));
     0
 }
 
