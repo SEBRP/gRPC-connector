@@ -78,5 +78,7 @@ end)
 
 
 hook.Add("MultiServer_Chat", "MultiServer_Receive", function(source_id, data)
-    print("[MultiServer] Chat message from '" .. source_id .. "' - [" .. tostring(data.steam_id) .. "] " .. tostring(data.name) .. ": " .. tostring(data.message))
+    for i, ply in ipairs( player.GetAll() ) do
+        ply:ChatPrint("[MultiServer] Chat message from '" .. source_id .. "' - [" .. tostring(data.steam_id) .. "] " .. tostring(data.name) .. ": " .. tostring(data.message))
+    end
 end)
