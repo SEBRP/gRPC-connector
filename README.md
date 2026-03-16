@@ -2,6 +2,7 @@
 
 ## TODO
 
+- anzahl an bots (voice bots) auch an den daemon schicken damit die metrics das herausfinden können um so die wirkliche Slotbelegung auf einem Server anzeigen zu können
 - GM Hostname Tool soll Netzwerk PlayerCount anzeigen
 - Nur eine Verbindung pro iP:Port zulassen um lua refresh zu verhindern (mehrere verbindungen)
 
