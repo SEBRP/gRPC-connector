@@ -61,6 +61,9 @@ jobs:
           mv connector/target/x86_64-unknown-linux-gnu/release/libgmsv_sebrp_multiserver.so \
              connector/target/x86_64-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux64.dll
 
+      - name: Package GMod addon
+        run: cd gmod-addon && zip -r ../connector-addon.zip lua/
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
@@ -68,6 +71,7 @@ jobs:
           files: |
             connector/target/i686-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux.dll
             connector/target/x86_64-unknown-linux-gnu/release/gmsv_sebrp_multiserver_linux64.dll
+            connector-addon.zip
 
   # ---------------------------------------------------------------------------
   #  Connector — Windows (32-bit & 64-bit)
@@ -139,7 +143,6 @@ jobs:
           push: true
           platforms: linux/amd64
           provenance: false
-          # optionally (if you see sbom artifacts show up)
           sbom: false
           tags: |
             ghcr.io/sebrp/multiserver-daemon:latest
@@ -147,67 +150,10 @@ jobs:
           secrets: |
             git_token=${{ secrets.PRIVATE_TOKEN }}
 
-      - name: Save Docker image as tarball
-        run: |
-          docker pull ghcr.io/sebrp/multiserver-daemon:latest
-          docker save ghcr.io/sebrp/multiserver-daemon:latest | gzip > multiserver-daemon.tar.gz
-
-      - name: Upload to release
+      - name: Upload config to release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          body: |
-            ## 🐳 Running the Daemon
-
-            ### 1 — Load the image
-            ```bash
-            curl -fL https://github.com/${{ github.repository }}/releases/download/${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}/multiserver-daemon.tar.gz \
-              | docker load
-            ```
-
-            ### 2 — Prepare a working directory
-            Create a folder on the host (e.g. `~/multiserver-daemon/`) with:
-
-            **`certs/`** — copy the daemon certs generated above:
-            ```
-            daemon/certs/ca.crt       → certs/ca.crt
-            daemon/certs/server.crt   → certs/server.crt
-            daemon/certs/server.key   → certs/server.key  ⚠️ keep secret
-            ```
-
-            **`config.toml`**
-            ```toml
-            [server]
-            listen_addr = "0.0.0.0:50051"
-
-            [tls]
-            cert_path      = "/app/certs/server.crt"
-            key_path       = "/app/certs/server.key"
-            client_ca_path = "/app/certs/ca.crt"
-
-            [health]
-            heartbeat_timeout_secs = 30
-            ```
-
-            ### 3 — Run the container
-            From the directory containing `config.toml` and `certs/`:
-            ```bash
-            docker run -d \
-              --name multiserver-daemon \
-              --restart unless-stopped \
-              -p 50051:50051 \
-              -v "$PWD/certs:/app/certs:ro" \
-              -v "$PWD/config.toml:/app/config.toml:ro" \
-              multiserver-daemon:latest
-            ```
-
-            ### Updating to a newer release
-            ```bash
-            docker stop multiserver-daemon && docker rm multiserver-daemon
-            curl -fL https://github.com/${{ github.repository }}/releases/download/<new-tag>/multiserver-daemon.tar.gz \
-              | docker load
-            # then re-run the docker run command above
-            ```
           files: |
-            multiserver-daemon.tar.gz
+            daemon/config.toml
             gen_certs.sh

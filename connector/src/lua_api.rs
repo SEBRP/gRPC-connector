@@ -137,7 +137,7 @@ unsafe fn get_connected_servers(lua: State) -> i32 {
 #[lua_function]
 unsafe fn think(lua: State) -> i32 {
     lua.get_global(lua_string!("player"));
-    lua.get_field(-1, lua_string!("GetAll"));
+    lua.get_field(-1, lua_string!("GetHumans"));
     lua.pcall_ignore(0, 1);               // stack: [..., player_lib, players_list]
     let list_idx = lua.get_top();
     let count = lua.len(list_idx);

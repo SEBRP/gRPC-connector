@@ -2,8 +2,6 @@
 
 ## TODO
 
-- nur echte spieler zählen, keine (Voice) Bots -> player.GetHumans()
-- config mit releasen
 - GM Hostname Tool soll Netzwerk PlayerCount anzeigen
 - Nur eine Verbindung pro iP:Port zulassen um lua refresh zu verhindern (mehrere verbindungen)
 
