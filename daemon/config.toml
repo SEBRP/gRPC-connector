@@ -19,6 +19,17 @@ client_ca_path = "certs/ca.crt"
 # Seconds before a server is considered dead if no heartbeat received
 heartbeat_timeout_secs = 30
 
+[proxy]
+# Address the proxy gRPC listener binds to (separate from game server port)
+listen_addr = "0.0.0.0:50052"
+# Seconds to wait after daemon start before sending config to proxies
+# (lets game servers reconnect first)
+startup_delay_secs = 60
+# Default server for routing when no rules match
+default_server = "lobby"
+# Message shown to players when all servers are offline
+offline_message = "Server is currently offline. Please try again later."
+
 [logging]
 # Directory for daily log files (YYYY/MM/DD.log)
 log_dir = "logs"

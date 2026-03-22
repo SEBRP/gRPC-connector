@@ -14,6 +14,8 @@ message ServerInfo {
   int32  player_count   = 5;
   int32  max_players    = 6;
   string hostname       = 7;
+  int32  bot_count      = 8;
+  string password       = 9;
 }
 
 // ─── Register ─────────────────────────────────────────────
@@ -99,6 +101,43 @@ message NetworkPlayersResponse {
 
 // ─── Service ──────────────────────────────────────────────
 
+// ─── Routing rules ────────────────────────────────────────
+
+message GameRoutingRule {
+  string steam_id_64      = 1;
+  string target_server_id = 2;
+  int32  priority         = 3;
+  int64  ttl_seconds      = 4;  // 0 = permanent
+}
+
+message GetRoutingRulesRequest {
+  string session_id = 1;
+}
+
+message GetRoutingRulesResponse {
+  repeated GameRoutingRule rules = 1;
+}
+
+message SetRoutingRulesRequest {
+  string session_id            = 1;
+  repeated GameRoutingRule rules = 2;  // full replace — last writer wins
+}
+
+// ─── Player transfer ──────────────────────────────────────
+
+message PlayerTransferRequest {
+  string session_id          = 1;
+  string player_steam_id_64  = 2;
+  string target_server_id    = 3;
+}
+
+message PlayerTransferResponse {
+  bool   accepted = 1;
+  string error    = 2;
+}
+
+// ─── Service ──────────────────────────────────────────────
+
 service MultiServerService {
   // Lifecycle
   rpc Register   (RegisterRequest)   returns (RegisterResponse);
@@ -112,6 +151,13 @@ service MultiServerService {
   rpc Subscribe  (SubscribeRequest)  returns (stream ServerEvent);
 
   // Query
-  rpc GetServerList (ServerListRequest) returns (ServerListResponse);
-  rpc GetNetworkPlayers    (NetworkPlayersRequest) returns (NetworkPlayersResponse);
+  rpc GetServerList     (ServerListRequest)     returns (ServerListResponse);
+  rpc GetNetworkPlayers (NetworkPlayersRequest) returns (NetworkPlayersResponse);
+
+  // Routing rules (full replace semantics)
+  rpc GetRoutingRules (GetRoutingRulesRequest) returns (GetRoutingRulesResponse);
+  rpc SetRoutingRules (SetRoutingRulesRequest) returns (google.protobuf.Empty);
+
+  // Daemon-initiated player transfer
+  rpc RequestPlayerTransfer (PlayerTransferRequest) returns (PlayerTransferResponse);
 }
