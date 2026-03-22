@@ -1,11 +1,17 @@
 mod auth;
 mod config;
+mod proxy_registry;
+mod proxy_service;
 mod registry;
 mod server;
 mod tui;
 
 pub mod proto {
     tonic::include_proto!("multiserver");
+}
+
+pub mod proxy_proto {
+    tonic::include_proto!("proxy");
 }
 
 use std::path::PathBuf;
@@ -20,6 +26,9 @@ use config::Config;
 use multi_server_common::file_logger;
 use multi_server_common::log_buffer::{LogBuffer, TuiLogLayer};
 use proto::multi_server_service_server::MultiServerServiceServer;
+use proxy_proto::proxy_service_server::ProxyServiceServer;
+use proxy_registry::ProxyRegistry;
+use proxy_service::ProxyServiceImpl;
 use registry::Registry;
 use server::MultiServerImpl;
 
@@ -57,6 +66,11 @@ async fn main() -> Result<()> {
     }
 
     let registry = Registry::new(256);
+    let proxy_registry = ProxyRegistry::new(
+        config.proxy.default_server.clone(),
+        config.proxy.offline_message.clone(),
+    );
+    registry.set_proxy_registry(proxy_registry.clone());
 
     {
         let registry = registry.clone();
@@ -108,16 +122,47 @@ async fn main() -> Result<()> {
         registry: registry.clone(),
     };
 
-    let mut grpc_server = Server::builder().tls_config(tls_config)?;
+    let mut grpc_server = Server::builder().tls_config(tls_config.clone())?;
     tokio::spawn(async move {
         if let Err(e) = grpc_server
             .add_service(MultiServerServiceServer::new(service))
             .serve(listen_addr)
             .await
         {
-            tracing::error!("gRPC server crashed: {e}");
+            tracing::error!("gRPC server (game) crashed: {e}");
         }
     });
+
+    // ── Proxy gRPC listener (separate port, same mTLS CA) ──
+    let proxy_listen_addr = config.proxy.listen_addr.parse()?;
+    info!("Starting proxy gRPC server on {proxy_listen_addr}");
+
+    let proxy_service = ProxyServiceImpl {
+        proxy_registry: proxy_registry.clone(),
+        game_registry: registry.clone(),
+    };
+
+    let mut proxy_grpc_server = Server::builder().tls_config(tls_config)?;
+    tokio::spawn(async move {
+        if let Err(e) = proxy_grpc_server
+            .add_service(ProxyServiceServer::new(proxy_service))
+            .serve(proxy_listen_addr)
+            .await
+        {
+            tracing::error!("gRPC server (proxy) crashed: {e}");
+        }
+    });
+
+    // ── Startup delay — wait before sending full config to proxies ──
+    {
+        let proxy_registry = proxy_registry.clone();
+        let delay_secs = config.proxy.startup_delay_secs;
+        tokio::spawn(async move {
+            info!("Proxy startup delay: {delay_secs}s (waiting for game servers to reconnect)");
+            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            proxy_registry.set_startup_ready();
+        });
+    }
 
     // Only start the TUI when there is an actual TTY attached (e.g. `docker attach`
     // or a local terminal).  In headless / detached-container environments there is

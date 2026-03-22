@@ -2,7 +2,13 @@
 
 ## TODO
 
-- anzahl an bots (voice bots) auch an den daemon schicken damit die metrics das herausfinden können um so die wirkliche Slotbelegung auf einem Server anzeigen zu können
+- the gmod module should send the count of players and nextbots (voice bots) separately to the connector so we can calculate the free slots
+- all gmod server will always start with 128 slots
+- the connector is supposed to receive transfer requests from players to other servers connected to the daemon and forward these requests to the proxy
+- the daemon should take the ip informations he receives from the proxy and forward it {to all gmod servers|to the one the player is currently on} so the module can save the real ip of an player in an separate GetRealIPAddress Method on the player object
+
+## Later
+
 - GM Hostname Tool soll Netzwerk PlayerCount anzeigen
 - Nur eine Verbindung pro iP:Port zulassen um lua refresh zu verhindern (mehrere verbindungen)
 

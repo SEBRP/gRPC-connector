@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 use tracing::info;
 
 use crate::proto;
+use crate::proxy_proto;
+use crate::proxy_registry::ProxyRegistry;
 
 #[derive(Debug, Clone)]
 pub struct ConnectedServer {
@@ -17,6 +19,8 @@ pub struct ConnectedServer {
     pub gamemode: String,
     pub player_count: i32,
     pub max_players: i32,
+    pub bot_count: i32,
+    pub password: String,
     pub last_heartbeat: Instant,
     pub player_steam_ids: Vec<String>,
 }
@@ -31,21 +35,47 @@ impl ConnectedServer {
             gamemode: self.gamemode.clone(),
             player_count: self.player_count,
             max_players: self.max_players,
+            bot_count: self.bot_count,
+            password: self.password.clone(),
         }
     }
 
-    pub fn update_from_info(&mut self, info: &proto::ServerInfo, steam_ids: Vec<String>, players_updated: bool) {
+    /// Update fields from heartbeat info. Returns flags indicating what changed.
+    pub fn update_from_info(
+        &mut self,
+        info: &proto::ServerInfo,
+        steam_ids: Vec<String>,
+        players_updated: bool,
+    ) -> HeartbeatDelta {
+        let counts_changed = self.player_count != info.player_count
+            || self.max_players != info.max_players
+            || self.bot_count != info.bot_count;
+        let password_changed = self.password != info.password;
+
         self.server_address = info.server_address.clone();
         self.hostname = info.hostname.clone();
         self.map = info.map.clone();
         self.gamemode = info.gamemode.clone();
         self.player_count = info.player_count;
         self.max_players = info.max_players;
+        self.bot_count = info.bot_count;
+        self.password = info.password.clone();
         self.last_heartbeat = Instant::now();
         if players_updated {
             self.player_steam_ids = steam_ids;
         }
+
+        HeartbeatDelta {
+            counts_changed,
+            password_changed,
+        }
     }
+}
+
+/// Flags indicating what changed in a heartbeat update.
+pub struct HeartbeatDelta {
+    pub counts_changed: bool,
+    pub password_changed: bool,
 }
 
 #[derive(Clone)]
@@ -53,6 +83,7 @@ pub struct Registry {
     servers: Arc<DashMap<String, ConnectedServer>>,
     event_tx: broadcast::Sender<proto::ServerEvent>,
     players_dirty: Arc<AtomicBool>,
+    proxy_registry: Arc<std::sync::Mutex<Option<ProxyRegistry>>>,
 }
 
 impl Registry {
@@ -62,12 +93,24 @@ impl Registry {
             servers: Arc::new(DashMap::new()),
             event_tx,
             players_dirty: Arc::new(AtomicBool::new(false)),
+            proxy_registry: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Attach the proxy registry so game-server mutations can push events to proxies.
+    pub fn set_proxy_registry(&self, pr: ProxyRegistry) {
+        *self.proxy_registry.lock().unwrap() = Some(pr);
+    }
+
+    fn with_proxy_registry(&self, f: impl FnOnce(&ProxyRegistry)) {
+        if let Some(ref pr) = *self.proxy_registry.lock().unwrap() {
+            f(pr);
         }
     }
 
     pub fn register(&self, session_id: String, server_id: String, info: &proto::ServerInfo) -> String {
         let entry = ConnectedServer {
-            server_id,
+            server_id: server_id.clone(),
             session_id: session_id.clone(),
             server_address: info.server_address.clone(),
             hostname: info.hostname.clone(),
@@ -75,22 +118,35 @@ impl Registry {
             gamemode: info.gamemode.clone(),
             player_count: info.player_count,
             max_players: info.max_players,
+            bot_count: info.bot_count,
+            password: info.password.clone(),
             last_heartbeat: Instant::now(),
             player_steam_ids: Vec::new(),
         };
         self.servers.insert(session_id.clone(), entry);
         metrics::counter!("grpc_registrations_total").increment(1);
         metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
+
+        // Notify proxies: new server registered
+        self.notify_proxies_server_config(&server_id);
+        self.notify_proxies_full_config();
+
         session_id
     }
 
     pub fn unregister(&self, session_id: &str) -> bool {
-        let removed = self.servers.remove(session_id).is_some();
-        if removed {
+        let removed = self.servers.remove(session_id);
+        if let Some((_, server)) = removed {
             metrics::counter!("grpc_unregistrations_total").increment(1);
             metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
+
+            // Notify proxies: server went offline
+            self.notify_proxies_server_offline(&server.server_id);
+            self.notify_proxies_full_config();
+            true
+        } else {
+            false
         }
-        removed
     }
 
     pub fn is_registered(&self, session_id: &str) -> bool {
@@ -109,7 +165,7 @@ impl Registry {
         players_updated: bool,
     ) -> bool {
         if let Some(mut entry) = self.servers.get_mut(session_id) {
-            entry.update_from_info(info, steam_ids, players_updated);
+            let delta = entry.update_from_info(info, steam_ids, players_updated);
             if players_updated {
                 self.players_dirty.store(true, Ordering::Relaxed);
             }
@@ -121,6 +177,15 @@ impl Registry {
                 "map" => info.map.clone(),
                 "gamemode" => info.gamemode.clone(),
             ).set(1.0);
+
+            // Notify proxies of changes
+            if delta.counts_changed {
+                self.notify_proxies_server_status(info);
+            }
+            if delta.password_changed {
+                self.notify_proxies_server_config(&info.server_id);
+            }
+
             true
         } else {
             false
@@ -262,11 +327,114 @@ impl Registry {
 
         for s in &stale {
             self.servers.remove(&s.session_id);
+            self.notify_proxies_server_offline(&s.server_id);
         }
         if !stale.is_empty() {
             metrics::counter!("grpc_servers_reaped_total").increment(stale.len() as u64);
             metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
+            self.notify_proxies_full_config();
         }
         stale
+    }
+
+    // ─── Proxy notification helpers ───────────────────────────
+
+    fn notify_proxies_server_status(&self, info: &proto::ServerInfo) {
+        self.with_proxy_registry(|pr| {
+            pr.broadcast(proxy_proto::ProxyEvent {
+                event: Some(proxy_proto::proxy_event::Event::ServerStatus(
+                    proxy_proto::ServerStatusUpdate {
+                        server_id: info.server_id.clone(),
+                        online: true,
+                        player_count: info.player_count,
+                        bot_count: info.bot_count,
+                        max_players: info.max_players,
+                    },
+                )),
+            });
+        });
+    }
+
+    fn notify_proxies_server_config(&self, server_id: &str) {
+        // Find by DashMap key first, then fall back to searching by server_id field.
+        let backend = self
+            .servers
+            .get(server_id)
+            .map(|e| e.value().clone())
+            .or_else(|| {
+                self.servers
+                    .iter()
+                    .find(|e| e.value().server_id == server_id)
+                    .map(|e| e.value().clone())
+            });
+        if let Some(s) = backend {
+            self.with_proxy_registry(|pr| {
+                pr.broadcast(proxy_proto::ProxyEvent {
+                    event: Some(proxy_proto::proxy_event::Event::ServerConfig(
+                        proxy_proto::ServerConfigUpdate {
+                            server: Some(proxy_proto::BackendServer {
+                                server_id: s.server_id.clone(),
+                                address: s.server_address.clone(),
+                                max_players: s.max_players,
+                                player_count: s.player_count,
+                                bot_count: s.bot_count,
+                                online: true,
+                                password: s.password.clone(),
+                            }),
+                        },
+                    )),
+                });
+            });
+        }
+    }
+
+    fn notify_proxies_server_offline(&self, server_id: &str) {
+        self.with_proxy_registry(|pr| {
+            pr.broadcast(proxy_proto::ProxyEvent {
+                event: Some(proxy_proto::proxy_event::Event::ServerStatus(
+                    proxy_proto::ServerStatusUpdate {
+                        server_id: server_id.to_string(),
+                        online: false,
+                        player_count: 0,
+                        bot_count: 0,
+                        max_players: 0,
+                    },
+                )),
+            });
+        });
+    }
+
+    fn notify_proxies_full_config(&self) {
+        self.with_proxy_registry(|pr| {
+            let servers: Vec<proxy_proto::BackendServer> = self
+                .servers
+                .iter()
+                .map(|e| {
+                    let s = e.value();
+                    proxy_proto::BackendServer {
+                        server_id: s.server_id.clone(),
+                        address: s.server_address.clone(),
+                        max_players: s.max_players,
+                        player_count: s.player_count,
+                        bot_count: s.bot_count,
+                        online: true,
+                        password: s.password.clone(),
+                    }
+                })
+                .collect();
+
+            pr.broadcast(proxy_proto::ProxyEvent {
+                event: Some(proxy_proto::proxy_event::Event::FullConfig(
+                    proxy_proto::FullConfigUpdate {
+                        config: Some(proxy_proto::ProxyConfig {
+                            servers,
+                            routing_rules: Vec::new(),
+                            default_server_id: pr.default_server().to_string(),
+                            offline_message: pr.offline_message().to_string(),
+                        }),
+                    },
+                )),
+            });
+        });
     }
 }

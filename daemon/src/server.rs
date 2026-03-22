@@ -10,12 +10,14 @@ use crate::registry::Registry;
 
 use crate::proto::{
     multi_server_service_server::MultiServerService,
+    GetRoutingRulesRequest, GetRoutingRulesResponse,
     HeartbeatRequest, HeartbeatResponse,
     NetworkPlayersRequest, NetworkPlayersResponse,
+    PlayerTransferRequest, PlayerTransferResponse,
     RegisterRequest, RegisterResponse,
     SendEventRequest, ServerEvent,
     ServerListRequest, ServerListResponse,
-    SubscribeRequest, UnregisterRequest,
+    SetRoutingRulesRequest, SubscribeRequest, UnregisterRequest,
 };
 
 pub struct MultiServerImpl {
@@ -258,5 +260,47 @@ impl MultiServerService for MultiServerImpl {
         let total: usize = servers.iter().map(|e| e.steam_ids.len()).sum();
         info!("{label} requested network players ({total} across {} servers)", servers.len());
         Ok(Response::new(NetworkPlayersResponse { servers }))
+    }
+
+    // ── Routing rules (Group G — stub implementations) ──────
+
+    async fn get_routing_rules(
+        &self,
+        request: Request<GetRoutingRulesRequest>,
+    ) -> Result<Response<GetRoutingRulesResponse>, Status> {
+        let req = request.into_inner();
+        auth::require_session(&req.session_id, &self.registry)?;
+        // TODO(Group G): read from RoutingStore
+        Ok(Response::new(GetRoutingRulesResponse { rules: Vec::new() }))
+    }
+
+    async fn set_routing_rules(
+        &self,
+        request: Request<SetRoutingRulesRequest>,
+    ) -> Result<Response<()>, Status> {
+        let req = request.into_inner();
+        auth::require_session(&req.session_id, &self.registry)?;
+        let label = self.registry.label_for_session(&req.session_id);
+        info!("{label} set {} routing rule(s) (stub — not persisted yet)", req.rules.len());
+        // TODO(Group G): write to RoutingStore, broadcast RoutingRulesUpdate to proxies
+        Ok(Response::new(()))
+    }
+
+    async fn request_player_transfer(
+        &self,
+        request: Request<PlayerTransferRequest>,
+    ) -> Result<Response<PlayerTransferResponse>, Status> {
+        let req = request.into_inner();
+        auth::require_session(&req.session_id, &self.registry)?;
+        let label = self.registry.label_for_session(&req.session_id);
+        info!(
+            "{label} requested transfer: steam={} → server={}",
+            req.player_steam_id_64, req.target_server_id,
+        );
+        // TODO(Group G): find proxy with player, push TransferCommand
+        Ok(Response::new(PlayerTransferResponse {
+            accepted: false,
+            error: "not implemented yet".into(),
+        }))
     }
 }
