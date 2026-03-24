@@ -129,7 +129,7 @@ jobs:
         run: |
           mkdir -p server-proxy-proto
           curl -fsSL -H "Authorization: token ${{ secrets.PRIVATE_TOKEN }}" \
-            "https://raw.githubusercontent.com/sebrp/sv-proxy/main/proto/proxy.proto" \
+            "https://raw.githubusercontent.com/SEBRP/proxy/refs/heads/proxy_integration/proto/proxy.proto" \
             -o server-proxy-proto/proxy.proto
 
       - name: Set up Docker Buildx
