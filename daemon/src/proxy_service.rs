@@ -12,9 +12,11 @@ use crate::proxy_proto::{
     proxy_service_server::ProxyService,
     BackendServer, FullConfigUpdate, ProxyConfig, ProxyEvent, ProxySubscribeRequest,
     RegisterProxyRequest, RegisterProxyResponse, ReportClientConnectRequest,
+    RoutingRule, RoutingRulesUpdate,
 };
 use crate::proxy_registry::{ClientInfo, ProxyRegistry};
 use crate::registry::Registry;
+use crate::routing_store::{RoutingStore, StoredRule};
 
 /// Capacity of the per-proxy event channel.
 const PROXY_EVENT_CHANNEL_SIZE: usize = 128;
@@ -22,6 +24,7 @@ const PROXY_EVENT_CHANNEL_SIZE: usize = 128;
 pub struct ProxyServiceImpl {
     pub proxy_registry: ProxyRegistry,
     pub game_registry: Registry,
+    pub routing_store: RoutingStore,
 }
 
 #[tonic::async_trait]
@@ -166,9 +169,11 @@ impl ProxyServiceImpl {
             Vec::new()
         };
 
+        let routing_rules = stored_rules_to_proto(&self.routing_store.snapshot());
+
         ProxyConfig {
             servers,
-            routing_rules: Vec::new(), // populated when routing_store exists (Group G)
+            routing_rules,
             default_server_id: self.proxy_registry.default_server().to_string(),
             offline_message: self.proxy_registry.offline_message().to_string(),
         }
@@ -201,4 +206,30 @@ impl Drop for DropNotifyStream {
         self.proxy_registry.unregister(&self.session_id);
         metrics::gauge!("proxy_subscribe_streams_active").decrement(1.0);
     }
+}
+
+// ─── Routing rules helpers ──────────────────────────────────
+
+fn stored_rules_to_proto(rules: &[StoredRule]) -> Vec<RoutingRule> {
+    rules
+        .iter()
+        .map(|r| RoutingRule {
+            steam_id_64: r.steam_id_64.clone(),
+            target_server_id: r.target_server_id.clone(),
+            priority: r.priority,
+            ttl_seconds: r.ttl_seconds,
+        })
+        .collect()
+}
+
+/// Broadcast a `RoutingRulesUpdate` to all connected proxies.
+pub fn broadcast_routing_rules(proxy_registry: &ProxyRegistry, rules: &[StoredRule]) {
+    let event = ProxyEvent {
+        event: Some(proxy_proto::proxy_event::Event::RoutingRules(
+            RoutingRulesUpdate {
+                rules: stored_rules_to_proto(rules),
+            },
+        )),
+    };
+    proxy_registry.broadcast(event);
 }

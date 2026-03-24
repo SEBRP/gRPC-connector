@@ -5,6 +5,7 @@ extern crate gmod;
 mod client;
 mod lua_api;
 mod output;
+mod real_ip;
 mod runtime;
 
 pub mod proto {

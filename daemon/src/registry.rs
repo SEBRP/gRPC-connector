@@ -8,6 +8,7 @@ use tracing::info;
 use crate::proto;
 use crate::proxy_proto;
 use crate::proxy_registry::ProxyRegistry;
+use crate::routing_store::RoutingStore;
 
 #[derive(Debug, Clone)]
 pub struct ConnectedServer {
@@ -84,6 +85,7 @@ pub struct Registry {
     event_tx: broadcast::Sender<proto::ServerEvent>,
     players_dirty: Arc<AtomicBool>,
     proxy_registry: Arc<std::sync::Mutex<Option<ProxyRegistry>>>,
+    routing_store: Arc<std::sync::Mutex<Option<RoutingStore>>>,
 }
 
 impl Registry {
@@ -94,12 +96,18 @@ impl Registry {
             event_tx,
             players_dirty: Arc::new(AtomicBool::new(false)),
             proxy_registry: Arc::new(std::sync::Mutex::new(None)),
+            routing_store: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     /// Attach the proxy registry so game-server mutations can push events to proxies.
     pub fn set_proxy_registry(&self, pr: ProxyRegistry) {
         *self.proxy_registry.lock().unwrap() = Some(pr);
+    }
+
+    /// Attach the routing store so full-config broadcasts include routing rules.
+    pub fn set_routing_store(&self, rs: RoutingStore) {
+        *self.routing_store.lock().unwrap() = Some(rs);
     }
 
     fn with_proxy_registry(&self, f: impl FnOnce(&ProxyRegistry)) {
@@ -405,6 +413,24 @@ impl Registry {
     }
 
     fn notify_proxies_full_config(&self) {
+        let routing_rules = self
+            .routing_store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|rs| {
+                rs.snapshot()
+                    .into_iter()
+                    .map(|r| proxy_proto::RoutingRule {
+                        steam_id_64: r.steam_id_64,
+                        target_server_id: r.target_server_id,
+                        priority: r.priority,
+                        ttl_seconds: r.ttl_seconds,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         self.with_proxy_registry(|pr| {
             let servers: Vec<proxy_proto::BackendServer> = self
                 .servers
@@ -428,7 +454,7 @@ impl Registry {
                     proxy_proto::FullConfigUpdate {
                         config: Some(proxy_proto::ProxyConfig {
                             servers,
-                            routing_rules: Vec::new(),
+                            routing_rules,
                             default_server_id: pr.default_server().to_string(),
                             offline_message: pr.offline_message().to_string(),
                         }),

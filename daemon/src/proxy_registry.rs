@@ -165,6 +165,21 @@ impl ProxyRegistry {
     pub fn len(&self) -> usize {
         self.proxies.len()
     }
+
+    /// List proxy entries for TUI display: (proxy_id, client_count, uptime).
+    pub fn list_entries(&self) -> Vec<(String, usize, std::time::Duration)> {
+        let now = std::time::Instant::now();
+        self.proxies
+            .iter()
+            .map(|e| {
+                (
+                    e.proxy_id.clone(),
+                    e.connected_clients.len(),
+                    now.duration_since(e.registered_at),
+                )
+            })
+            .collect()
+    }
 }
 
 fn proxy_event_type_label(event: &proxy_proto::ProxyEvent) -> &'static str {

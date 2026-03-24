@@ -5,6 +5,7 @@ use crate::runtime::{self, Command, Response};
 static LAST_PLAYER_SIDS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static NETWORK_PLAYERS_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static SERVER_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static ROUTING_RULES_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
 #[lua_function]
 unsafe fn connect(lua: State) -> i32 {
@@ -134,6 +135,16 @@ unsafe fn get_connected_servers(lua: State) -> i32 {
     1 // Lua runtime takes the top value; util below is discarded with the frame
 }
 
+/// MultiServer.UpdateServerInfo(bot_count, password)
+/// Called from Lua to update dynamic server info (bot count, sv_password).
+#[lua_function]
+unsafe fn update_server_info(lua: State) -> i32 {
+    let bot_count = lua.check_integer(1) as i32;
+    let password = lua.check_string(2).to_string();
+    runtime::send_command(Command::UpdateServerInfo { bot_count, password });
+    0
+}
+
 #[lua_function]
 unsafe fn think(lua: State) -> i32 {
     lua.get_global(lua_string!("player"));
@@ -235,6 +246,36 @@ unsafe fn think(lua: State) -> i32 {
                     *SERVER_LIST_JSON.lock().unwrap() = json;
                 }
             }
+            Response::RoutingRules { rules } => {
+                if let Ok(json) = serde_json::to_string(&rules) {
+                    *ROUTING_RULES_JSON.lock().unwrap() = json.clone();
+
+                    // Fire hook.Run("MultiServer_RoutingRules", rules_table)
+                    lua.get_global(lua_string!("hook"));
+                    lua.get_field(-1, lua_string!("Run"));
+                    lua.push_string("MultiServer_RoutingRules");
+
+                    // Decode JSON → Lua table
+                    lua.get_global(lua_string!("util"));
+                    lua.get_field(-1, lua_string!("JSONToTable"));
+                    lua.push_string(&json);
+                    lua.pcall_ignore(1, 1); // stack: hook, Run, "MultiServer_RoutingRules", util, rules_table
+                    lua.remove(-2); // remove util — stack: hook, Run, "MultiServer_RoutingRules", rules_table
+
+                    lua.pcall_ignore(2, 0); // hook.Run("MultiServer_RoutingRules", rules_table)
+                    lua.pop(); // pop hook table
+                }
+            }
+            Response::TransferResult { accepted, error } => {
+                // Fire hook.Run("MultiServer_TransferResult", accepted, error)
+                lua.get_global(lua_string!("hook"));
+                lua.get_field(-1, lua_string!("Run"));
+                lua.push_string("MultiServer_TransferResult");
+                lua.push_boolean(accepted);
+                lua.push_string(&error);
+                lua.pcall_ignore(3, 0);
+                lua.pop(); // pop hook table
+            }
             Response::Error { context, message } => {
                 crate::output::error(&context, &message);
             }
@@ -242,6 +283,24 @@ unsafe fn think(lua: State) -> i32 {
     }
 
     0
+}
+
+/// MultiServer.GetPlayerRealIP(steam_id_64) -> string|nil
+/// Returns the real client IP for a player, or nil if unknown.
+/// Populated by the proxy's ReportClientConnect → daemon → __MultiServer_ClientRealIP event.
+#[lua_function]
+unsafe fn get_player_real_ip(lua: State) -> i32 {
+    let steam_id = lua.check_string(1).to_string();
+    match crate::real_ip::get(&steam_id) {
+        Some(ip) => {
+            lua.push_string(&ip);
+            1
+        }
+        None => {
+            lua.push_nil();
+            1
+        }
+    }
 }
 
 /// MultiServer.GetEnv(name) -> string|nil
@@ -260,6 +319,68 @@ unsafe fn get_env(lua: State) -> i32 {
             1
         }
     }
+}
+
+/// MultiServer.TransferPlayer(steam_id_64, target_server_id)
+/// Requests the daemon to transfer a player to a different server.
+/// Result arrives via the MultiServer_TransferResult hook.
+#[lua_function]
+unsafe fn transfer_player(lua: State) -> i32 {
+    let steam_id_64 = lua.check_string(1).to_string();
+    let target_server_id = lua.check_string(2).to_string();
+    runtime::send_command(Command::TransferPlayer {
+        steam_id_64,
+        target_server_id,
+    });
+    0
+}
+
+/// MultiServer.GetRoutingRules()
+/// Requests the current routing rules from the daemon.
+/// Result arrives via the MultiServer_RoutingRules hook.
+#[lua_function]
+unsafe fn request_routing_rules(_lua: State) -> i32 {
+    runtime::send_command(Command::GetRoutingRules);
+    0
+}
+
+/// MultiServer.GetCachedRoutingRules() -> table
+/// Returns the last received routing rules as a Lua table (synchronous).
+#[lua_function]
+unsafe fn get_cached_routing_rules(lua: State) -> i32 {
+    let json = ROUTING_RULES_JSON.lock().unwrap().clone();
+    if json.is_empty() {
+        lua.new_table();
+        return 1;
+    }
+    lua.get_global(lua_string!("util"));
+    lua.get_field(-1, lua_string!("JSONToTable"));
+    lua.push_string(&json);
+    lua.pcall_ignore(1, 1);
+    1
+}
+
+/// MultiServer.SetRoutingRules(rules_table)
+/// Pushes a full-replace set of routing rules to the daemon.
+/// rules_table is an array of {steam_id_64, target_server_id, priority?, ttl_seconds?}.
+#[lua_function]
+unsafe fn set_routing_rules(lua: State) -> i32 {
+    // Serialize the Lua table to JSON via util.TableToJSON
+    lua.get_global(lua_string!("util"));
+    lua.get_field(-1, lua_string!("TableToJSON"));
+    lua.push_value(1);
+    lua.pcall_ignore(1, 1);
+    let json = lua.get_string(-1)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "[]".to_string());
+    lua.pop(); // pop result
+    lua.pop(); // pop util table
+
+    let rules: Vec<runtime::RoutingRuleEntry> =
+        serde_json::from_str(&json).unwrap_or_default();
+
+    runtime::send_command(Command::SetRoutingRules { rules });
+    0
 }
 
 pub unsafe fn register(lua: State) {
@@ -286,8 +407,26 @@ pub unsafe fn register(lua: State) {
     lua.push_function(get_connected_servers);
     lua.set_field(-2, lua_string!("GetConnectedServers"));
 
+    lua.push_function(update_server_info);
+    lua.set_field(-2, lua_string!("UpdateServerInfo"));
+
+    lua.push_function(get_player_real_ip);
+    lua.set_field(-2, lua_string!("GetPlayerRealIP"));
+
     lua.push_function(get_env);
     lua.set_field(-2, lua_string!("GetEnv"));
+
+    lua.push_function(transfer_player);
+    lua.set_field(-2, lua_string!("TransferPlayer"));
+
+    lua.push_function(request_routing_rules);
+    lua.set_field(-2, lua_string!("RequestRoutingRules"));
+
+    lua.push_function(get_cached_routing_rules);
+    lua.set_field(-2, lua_string!("GetCachedRoutingRules"));
+
+    lua.push_function(set_routing_rules);
+    lua.set_field(-2, lua_string!("SetRoutingRules"));
 
     lua.set_global(lua_string!("MultiServer"));
 

@@ -6,11 +6,14 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::auth;
+use crate::proxy_registry::ProxyRegistry;
+use crate::proxy_service;
 use crate::registry::Registry;
+use crate::routing_store::{self, RoutingStore};
 
 use crate::proto::{
     multi_server_service_server::MultiServerService,
-    GetRoutingRulesRequest, GetRoutingRulesResponse,
+    GameRoutingRule, GetRoutingRulesRequest, GetRoutingRulesResponse,
     HeartbeatRequest, HeartbeatResponse,
     NetworkPlayersRequest, NetworkPlayersResponse,
     PlayerTransferRequest, PlayerTransferResponse,
@@ -22,6 +25,8 @@ use crate::proto::{
 
 pub struct MultiServerImpl {
     pub registry: Registry,
+    pub routing_store: RoutingStore,
+    pub proxy_registry: ProxyRegistry,
 }
 
 #[tonic::async_trait]
@@ -262,7 +267,7 @@ impl MultiServerService for MultiServerImpl {
         Ok(Response::new(NetworkPlayersResponse { servers }))
     }
 
-    // ── Routing rules (Group G — stub implementations) ──────
+    // ── Routing rules ──────────────────────────────────────────
 
     async fn get_routing_rules(
         &self,
@@ -270,8 +275,20 @@ impl MultiServerService for MultiServerImpl {
     ) -> Result<Response<GetRoutingRulesResponse>, Status> {
         let req = request.into_inner();
         auth::require_session(&req.session_id, &self.registry)?;
-        // TODO(Group G): read from RoutingStore
-        Ok(Response::new(GetRoutingRulesResponse { rules: Vec::new() }))
+
+        let rules = self
+            .routing_store
+            .snapshot()
+            .into_iter()
+            .map(|r| GameRoutingRule {
+                steam_id_64: r.steam_id_64,
+                target_server_id: r.target_server_id,
+                priority: r.priority,
+                ttl_seconds: r.ttl_seconds,
+            })
+            .collect();
+
+        Ok(Response::new(GetRoutingRulesResponse { rules }))
     }
 
     async fn set_routing_rules(
@@ -281,8 +298,28 @@ impl MultiServerService for MultiServerImpl {
         let req = request.into_inner();
         auth::require_session(&req.session_id, &self.registry)?;
         let label = self.registry.label_for_session(&req.session_id);
-        info!("{label} set {} routing rule(s) (stub — not persisted yet)", req.rules.len());
-        // TODO(Group G): write to RoutingStore, broadcast RoutingRulesUpdate to proxies
+
+        let stored_rules: Vec<_> = req
+            .rules
+            .into_iter()
+            .map(|r| routing_store::StoredRule {
+                steam_id_64: r.steam_id_64,
+                target_server_id: r.target_server_id,
+                priority: r.priority,
+                expires_at: routing_store::ttl_to_expiry(r.ttl_seconds),
+                ttl_seconds: r.ttl_seconds,
+            })
+            .collect();
+
+        let count = self.routing_store.replace_all(stored_rules);
+        info!("{label} set {count} routing rule(s)");
+
+        // Broadcast updated rules to all proxies.
+        let snapshot = self.routing_store.snapshot();
+        proxy_service::broadcast_routing_rules(&self.proxy_registry, &snapshot);
+
+        metrics::counter!("routing_rules_set_total").increment(1);
+
         Ok(Response::new(()))
     }
 
@@ -297,10 +334,42 @@ impl MultiServerService for MultiServerImpl {
             "{label} requested transfer: steam={} → server={}",
             req.player_steam_id_64, req.target_server_id,
         );
-        // TODO(Group G): find proxy with player, push TransferCommand
-        Ok(Response::new(PlayerTransferResponse {
-            accepted: false,
-            error: "not implemented yet".into(),
-        }))
+
+        // Find which proxy holds this player and push a TransferCommand.
+        let proxy_session = self.proxy_registry.find_proxy_for_player(&req.player_steam_id_64);
+        match proxy_session {
+            Some(session_id) => {
+                let event = crate::proxy_proto::ProxyEvent {
+                    event: Some(crate::proxy_proto::proxy_event::Event::TransferCmd(
+                        crate::proxy_proto::TransferCommand {
+                            steam_id_64: req.player_steam_id_64.clone(),
+                            target_server_id: req.target_server_id.clone(),
+                        },
+                    )),
+                };
+                self.proxy_registry.send_to_proxy(&session_id, event);
+                info!(
+                    "{label} transfer accepted: steam={} → {} (via proxy session {})",
+                    req.player_steam_id_64, req.target_server_id, session_id,
+                );
+                metrics::counter!("player_transfers_total", "result" => "accepted").increment(1);
+                Ok(Response::new(PlayerTransferResponse {
+                    accepted: true,
+                    error: String::new(),
+                }))
+            }
+            None => {
+                let msg = format!(
+                    "player {} not found on any connected proxy",
+                    req.player_steam_id_64,
+                );
+                warn!("{label} transfer rejected: {msg}");
+                metrics::counter!("player_transfers_total", "result" => "not_found").increment(1);
+                Ok(Response::new(PlayerTransferResponse {
+                    accepted: false,
+                    error: msg,
+                }))
+            }
+        }
     }
 }

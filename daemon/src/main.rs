@@ -3,6 +3,7 @@ mod config;
 mod proxy_registry;
 mod proxy_service;
 mod registry;
+mod routing_store;
 mod server;
 mod tui;
 
@@ -30,6 +31,7 @@ use proxy_proto::proxy_service_server::ProxyServiceServer;
 use proxy_registry::ProxyRegistry;
 use proxy_service::ProxyServiceImpl;
 use registry::Registry;
+use routing_store::RoutingStore;
 use server::MultiServerImpl;
 
 #[tokio::main]
@@ -71,6 +73,22 @@ async fn main() -> Result<()> {
         config.proxy.offline_message.clone(),
     );
     registry.set_proxy_registry(proxy_registry.clone());
+
+    let routing_store = RoutingStore::new();
+    registry.set_routing_store(routing_store.clone());
+
+    // Periodic TTL sweep for routing rules — broadcast updates when rules expire.
+    {
+        let proxy_reg = proxy_registry.clone();
+        routing_store::spawn_ttl_sweep(
+            routing_store.clone(),
+            Duration::from_secs(30),
+            move |store| {
+                let rules = store.snapshot();
+                proxy_service::broadcast_routing_rules(&proxy_reg, &rules);
+            },
+        );
+    }
 
     {
         let registry = registry.clone();
@@ -120,6 +138,8 @@ async fn main() -> Result<()> {
 
     let service = MultiServerImpl {
         registry: registry.clone(),
+        routing_store: routing_store.clone(),
+        proxy_registry: proxy_registry.clone(),
     };
 
     let mut grpc_server = Server::builder().tls_config(tls_config.clone())?;
@@ -140,6 +160,7 @@ async fn main() -> Result<()> {
     let proxy_service = ProxyServiceImpl {
         proxy_registry: proxy_registry.clone(),
         game_registry: registry.clone(),
+        routing_store: routing_store.clone(),
     };
 
     let mut proxy_grpc_server = Server::builder().tls_config(tls_config)?;
@@ -169,7 +190,7 @@ async fn main() -> Result<()> {
     // no TTY and ratatui would panic, so we fall back to plain log output and just
     // park the task until Ctrl-C.
     if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        tui::run(registry, log_buffer).await?;
+        tui::run(registry, proxy_registry, routing_store, log_buffer).await?;
     } else {
         info!("No TTY detected — running in headless mode (logs only)");
         tokio::signal::ctrl_c().await?;
