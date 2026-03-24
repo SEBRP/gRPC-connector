@@ -6,6 +6,7 @@
 - all gmod server will always start with 128 slots
 - the connector is supposed to receive transfer requests from players to other servers connected to the daemon and forward these requests to the proxy
 - the daemon should take the ip informations he receives from the proxy and forward it {to all gmod servers|to the one the player is currently on} so the module can save the real ip of an player in an separate GetRealIPAddress Method on the player object
+- the module should read its configuration from an toml file in the garrysmod folder instead of lua code
 
 ## Later
 

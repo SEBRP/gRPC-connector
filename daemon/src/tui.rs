@@ -1,4 +1,4 @@
-﻿use std::collections::VecDeque;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
@@ -15,7 +15,9 @@ use tracing::Level;
 
 use multi_server_common::log_buffer::{LogBuffer, LogEntry};
 use multi_server_common::tui as shared_tui;
+use crate::proxy_registry::ProxyRegistry;
 use crate::registry::Registry;
+use crate::routing_store::RoutingStore;
 
 const MAX_LOG_LINES: usize = 2000;
 
@@ -40,6 +42,8 @@ impl Panel {
 
 struct App {
     registry: Registry,
+    proxy_registry: ProxyRegistry,
+    routing_store: RoutingStore,
     log_buffer: LogBuffer,
     logs: VecDeque<LogEntry>,
     log_level: Level,
@@ -49,9 +53,16 @@ struct App {
 }
 
 impl App {
-    fn new(registry: Registry, log_buffer: LogBuffer) -> Self {
+    fn new(
+        registry: Registry,
+        proxy_registry: ProxyRegistry,
+        routing_store: RoutingStore,
+        log_buffer: LogBuffer,
+    ) -> Self {
         Self {
             registry,
+            proxy_registry,
+            routing_store,
             log_buffer,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             log_level: Level::INFO,
@@ -85,9 +96,14 @@ impl App {
 // -- Entry point ---------------------------------------------------------------
 
 /// Initialise the terminal, run the TUI event loop, then restore the terminal.
-pub async fn run(registry: Registry, log_buffer: LogBuffer) -> anyhow::Result<()> {
+pub async fn run(
+    registry: Registry,
+    proxy_registry: ProxyRegistry,
+    routing_store: RoutingStore,
+    log_buffer: LogBuffer,
+) -> anyhow::Result<()> {
     let terminal = ratatui::init();
-    let result = run_app(terminal, registry, log_buffer).await;
+    let result = run_app(terminal, registry, proxy_registry, routing_store, log_buffer).await;
     ratatui::restore();
     result
 }
@@ -97,11 +113,13 @@ pub async fn run(registry: Registry, log_buffer: LogBuffer) -> anyhow::Result<()
 async fn run_app(
     mut terminal: DefaultTerminal,
     registry: Registry,
+    proxy_registry: ProxyRegistry,
+    routing_store: RoutingStore,
     log_buffer: LogBuffer,
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut ticker = time::interval(Duration::from_millis(250));
-    let mut app = App::new(registry, log_buffer);
+    let mut app = App::new(registry, proxy_registry, routing_store, log_buffer);
 
     loop {
         tokio::select! {
@@ -192,10 +210,26 @@ fn draw(frame: &mut Frame, app: &App) {
         ])
         .areas(left_area);
 
+    // Right sidebar: players on top, proxies & routing below
+    let proxy_count = app.proxy_registry.len();
+    let routing_rules = app.routing_store.snapshot();
+    let routing_h = (3 + routing_rules.len().max(1).min(8)) as u16;
+    let proxy_h = (3 + proxy_count.max(1).min(4)) as u16;
+
+    let [players_area, proxies_area, routing_area] =
+        Layout::vertical([
+            Constraint::Min(4),
+            Constraint::Length(proxy_h),
+            Constraint::Length(routing_h),
+        ])
+        .areas(right_area);
+
     draw_servers(frame, servers_area, &servers, app.focused == Panel::Servers);
     draw_logs(frame, log_area, app);
     draw_footer(frame, footer_area, app);
-    draw_players(frame, right_area, &players);
+    draw_players(frame, players_area, &players);
+    draw_proxies(frame, proxies_area, &app.proxy_registry);
+    draw_routing_rules(frame, routing_area, &routing_rules);
 }
 
 // -- Log panel -----------------------------------------------------------------
@@ -253,6 +287,94 @@ fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
 
     frame.render_widget(table, area);
 }
+
+// -- Proxies table -------------------------------------------------------------
+
+fn draw_proxies(frame: &mut Frame, area: Rect, proxy_registry: &ProxyRegistry) {
+    let count = proxy_registry.len();
+    let proxies = proxy_registry.list_entries();
+
+    let header = Row::new([
+        Cell::from("Proxy ID").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("Clients").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("Uptime").style(Style::default().fg(Color::Yellow).bold()),
+    ])
+    .height(1);
+
+    let rows: Vec<Row> = proxies
+        .iter()
+        .map(|(proxy_id, client_count, uptime)| {
+            Row::new([
+                Cell::from(proxy_id.as_str()).style(Style::default().fg(Color::Cyan)),
+                Cell::from(client_count.to_string()),
+                Cell::from(shared_tui::format_elapsed(*uptime)),
+            ])
+        })
+        .collect();
+
+    let display_rows: Vec<Row> = if rows.is_empty() {
+        vec![Row::new([Cell::from("--- none ---")
+            .style(Style::default().fg(Color::DarkGray))])]
+    } else {
+        rows
+    };
+
+    let widths = [Constraint::Min(8), Constraint::Length(7), Constraint::Length(8)];
+
+    let title = format!(" Proxies ({count}) ");
+    let table = Table::new(display_rows, widths)
+        .header(header)
+        .block(Block::bordered().title(title).bold());
+
+    frame.render_widget(table, area);
+}
+
+// -- Routing rules table -------------------------------------------------------
+
+fn draw_routing_rules(frame: &mut Frame, area: Rect, rules: &[crate::routing_store::StoredRule]) {
+    let count = rules.len();
+
+    let header = Row::new([
+        Cell::from("SteamID64").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("Target").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("Pri").style(Style::default().fg(Color::Yellow).bold()),
+    ])
+    .height(1);
+
+    let rows: Vec<Row> = rules
+        .iter()
+        .map(|r| {
+            let ttl_str = if r.ttl_seconds > 0 {
+                format!("{}s", r.ttl_seconds)
+            } else {
+                "-".into()
+            };
+            let _ = ttl_str; // TTL not shown to save space; priority is more useful
+            Row::new([
+                Cell::from(r.steam_id_64.as_str()),
+                Cell::from(r.target_server_id.as_str()).style(Style::default().fg(Color::Cyan)),
+                Cell::from(r.priority.to_string()),
+            ])
+        })
+        .collect();
+
+    let display_rows: Vec<Row> = if rows.is_empty() {
+        vec![Row::new([Cell::from("--- none ---")
+            .style(Style::default().fg(Color::DarkGray))])]
+    } else {
+        rows
+    };
+
+    let widths = [Constraint::Length(17), Constraint::Min(6), Constraint::Length(3)];
+
+    let title = format!(" Routing ({count}) ");
+    let table = Table::new(display_rows, widths)
+        .header(header)
+        .block(Block::bordered().title(title).bold());
+
+    frame.render_widget(table, area);
+}
+
 // -- Server table --------------------------------------------------------------
 
 fn draw_servers(
