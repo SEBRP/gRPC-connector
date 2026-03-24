@@ -2,9 +2,13 @@
 #  MultiServer Daemon — Docker Image
 #
 #  Build context must be the WORKSPACE ROOT (contains proto/ and daemon/).
+#  The CI workflow must also place server-proxy/proto/proxy.proto into
+#  the build context so build.rs can find it (see connector release.yml).
 #
-#  Build manually:
-#    docker build -f daemon/Dockerfile -t multiserver-daemon:latest .
+#  Build manually (from the multi-server monorepo root):
+#    docker build -f connector/daemon/Dockerfile \
+#      --build-context proxy-proto=server-proxy/proto \
+#      connector
 #
 #  Or use docker-compose (recommended):
 #    cd daemon && docker compose up -d --build
@@ -28,6 +32,12 @@ COPY proto/ proto/
 
 # Copy the daemon crate
 COPY daemon/ daemon/
+
+# Copy proxy.proto — build.rs expects it at ../../server-proxy/proto/proxy.proto
+# relative to the daemon manifest dir (/build/daemon).  That resolves to
+# /server-proxy/proto/proxy.proto, so we create that path here.
+# The CI workflow copies this file into the build context before docker build.
+COPY server-proxy-proto/proxy.proto /server-proxy/proto/proxy.proto
 
 WORKDIR /build/daemon
 
@@ -64,8 +74,9 @@ RUN mkdir -p /app/certs && chown appuser:appuser /app/certs
 
 USER appuser
 
-# gRPC port (matches listen_addr in config.toml)
+# gRPC ports (matches listen_addr in config.toml)
 EXPOSE 50051
-# Prometheus metrics (HTTP)
+# Proxy gRPC port (matches proxy.listen_addr in config.toml)
+EXPOSE 50052
 
 ENTRYPOINT ["/app/daemon"]

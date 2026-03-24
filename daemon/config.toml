@@ -1,7 +1,9 @@
-# Daemon configuration
+# =============================================================================
+# MultiServer Daemon configuration
+# =============================================================================
 
 [server]
-# Address the gRPC server binds to
+# Address the gRPC server binds to (game servers connect here)
 listen_addr = "0.0.0.0:50051"
 # Optional Prometheus metrics endpoint
 # metrics_bind = "0.0.0.0:9100"
@@ -11,7 +13,8 @@ listen_addr = "0.0.0.0:50051"
 cert_path = "certs/server.crt"
 # Path to the daemon's TLS private key (PEM)
 key_path = "certs/server.key"
-# Path to the CA certificate used to verify connecting game server client certificates (PEM)
+# Path to the CA certificate used to verify connecting client certificates (PEM)
+# This CA is used for both game server and proxy client certs.
 # Generate all certificates with: bash gen_certs.sh
 client_ca_path = "certs/ca.crt"
 
@@ -22,8 +25,8 @@ heartbeat_timeout_secs = 30
 [proxy]
 # Address the proxy gRPC listener binds to (separate from game server port)
 listen_addr = "0.0.0.0:50052"
-# Seconds to wait after daemon start before sending config to proxies
-# (lets game servers reconnect first)
+# Seconds to wait after daemon start before sending full config to proxies
+# (lets game servers reconnect and report their state first)
 startup_delay_secs = 60
 # Default server for routing when no rules match
 default_server = "lobby"
