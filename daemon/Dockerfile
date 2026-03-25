@@ -72,6 +72,9 @@ COPY daemon/config.toml /app/config.toml
 # Placeholder certs directory — mount the real certs here at runtime
 RUN mkdir -p /app/certs && chown appuser:appuser /app/certs
 
+# Change the permissions of the mounted logs directory to be writable by appuser
+RUN mkdir -p /logs && chown appuser:appuser /logs
+
 USER appuser
 
 # gRPC ports (matches listen_addr in config.toml)
