@@ -133,9 +133,10 @@ impl ProxyService for ProxyServiceImpl {
             .report_client_connect(&req.session_id, client);
 
         // Push __MultiServer_ClientRealIP to the game server's Subscribe stream.
+        // Include client_port so game servers see the full address.
         let args_json = format!(
-            "[\"{}\", \"{}\"]",
-            req.steam_id_64, req.client_ip,
+            "[\"{}\", \"{}:{}\"]",
+            req.steam_id_64, req.client_ip, req.client_port,
         );
         self.game_registry.broadcast_event(
             "",  // daemon-originated, no sender to exclude

@@ -259,7 +259,7 @@ fn draw_players(frame: &mut Frame, area: Rect, clients: &[crate::proxy_registry:
             Row::new([
                 Cell::from(c.backend_server_id.as_str()).style(Style::default().fg(Color::Cyan)),
                 Cell::from(c.steam_id_64.as_str()),
-                Cell::from(c.client_ip.as_str()).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(format!("{}:{}", c.client_ip, c.client_port)).style(Style::default().fg(Color::DarkGray)),
             ])
         })
         .collect();
