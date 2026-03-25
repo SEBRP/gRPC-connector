@@ -46,35 +46,6 @@ timer.Create("MultiServer_AwaitIP", 1, 0, function()
     )
 end)
 
--- ─── Dynamic server info (bot count, password) ─────────────────────────────────
--- Poll every 15 seconds (same cadence as the Rust heartbeat) and push updates
--- to the binary module so they are included in the next heartbeat RPC.
-
-local _lastBotCount = -1
-local _lastPassword = ""
-
-timer.Create("MultiServer_ServerInfo", 15, 0, function()
-    local botCount = #player.GetBots()
-    local password = GetConVar("sv_password"):GetString() or ""
-
-    if botCount ~= _lastBotCount or password ~= _lastPassword then
-        _lastBotCount = botCount
-        _lastPassword = password
-        MultiServer.UpdateServerInfo(botCount, password)
-    end
-end)
-
--- Send initial values immediately after connect settles.
-timer.Simple(2, function()
-    if MultiServer then
-        local botCount = #player.GetBots()
-        local password = GetConVar("sv_password"):GetString() or ""
-        _lastBotCount = botCount
-        _lastPassword = password
-        MultiServer.UpdateServerInfo(botCount, password)
-    end
-end)
-
 -- ─── Example: broadcast player join / leave events ────────────────────────────
 -- MultiServer.SendEvent(hookName, argsTable)
 -- All other servers will call hook.Run(hookName, sourceServerId, ...argsTable)

@@ -12,7 +12,7 @@ use crate::proxy_proto::{
     proxy_service_server::ProxyService,
     BackendServer, FullConfigUpdate, ProxyConfig, ProxyEvent, ProxySubscribeRequest,
     RegisterProxyRequest, RegisterProxyResponse, ReportClientConnectRequest,
-    RoutingRule, RoutingRulesUpdate,
+    ReportClientDisconnectRequest, RoutingRule, RoutingRulesUpdate,
 };
 use crate::proxy_registry::{ClientInfo, ProxyRegistry};
 use crate::registry::Registry;
@@ -146,6 +146,26 @@ impl ProxyService for ProxyServiceImpl {
 
         Ok(Response::new(()))
     }
+
+    async fn report_client_disconnect(
+        &self,
+        request: Request<ReportClientDisconnectRequest>,
+    ) -> Result<Response<()>, Status> {
+        let req = request.into_inner();
+        if !self.proxy_registry.is_registered(&req.session_id) {
+            return Err(Status::unauthenticated("unknown proxy session"));
+        }
+
+        info!(
+            "Client disconnect report: steam={}",
+            req.steam_id_64,
+        );
+
+        self.proxy_registry
+            .report_client_disconnect(&req.session_id, &req.steam_id_64);
+
+        Ok(Response::new(()))
+    }
 }
 
 impl ProxyServiceImpl {
@@ -161,7 +181,6 @@ impl ProxyServiceImpl {
                     max_players: s.max_players,
                     player_count: s.player_count,
                     bot_count: s.bot_count,
-                    online: true,
                     password: s.password,
                 })
                 .collect()

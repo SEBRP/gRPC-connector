@@ -110,6 +110,21 @@ impl ProxyRegistry {
         }
     }
 
+    /// Remove a client from a proxy's connected_clients list by SteamID.
+    pub fn report_client_disconnect(&self, session_id: &str, steam_id_64: &str) {
+        if let Some(mut entry) = self.proxies.get_mut(session_id) {
+            let before = entry.connected_clients.len();
+            entry.connected_clients.retain(|c| c.steam_id_64 != steam_id_64);
+            let removed = before - entry.connected_clients.len();
+            if removed > 0 {
+                info!(
+                    "Proxy '{}': client {} disconnected ({} remaining)",
+                    entry.proxy_id, steam_id_64, entry.connected_clients.len()
+                );
+            }
+        }
+    }
+
     /// Find which proxy session holds a given SteamID.
     pub fn find_proxy_for_player(&self, steam_id_64: &str) -> Option<String> {
         for entry in self.proxies.iter() {
@@ -180,6 +195,14 @@ impl ProxyRegistry {
             })
             .collect()
     }
+
+    /// List all connected clients across all proxies for TUI display.
+    pub fn list_clients(&self) -> Vec<ClientInfo> {
+        self.proxies
+            .iter()
+            .flat_map(|e| e.connected_clients.clone())
+            .collect()
+    }
 }
 
 fn proxy_event_type_label(event: &proxy_proto::ProxyEvent) -> &'static str {
@@ -189,6 +212,7 @@ fn proxy_event_type_label(event: &proxy_proto::ProxyEvent) -> &'static str {
         Some(proxy_proto::proxy_event::Event::RoutingRules(_)) => "routing_rules",
         Some(proxy_proto::proxy_event::Event::FullConfig(_)) => "full_config",
         Some(proxy_proto::proxy_event::Event::TransferCmd(_)) => "transfer_command",
+        Some(proxy_proto::proxy_event::Event::ServerRemoved(_)) => "server_removed",
         None => "unknown",
     }
 }
