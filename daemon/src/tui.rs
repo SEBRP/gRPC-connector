@@ -185,16 +185,7 @@ async fn run_app(
 
 fn draw(frame: &mut Frame, app: &App) {
     let servers = app.registry.list_servers_full();
-
-    let players: Vec<(String, String)> = servers
-        .iter()
-        .flat_map(|s| {
-            s.player_steam_ids
-                .iter()
-                .map(|sid| (sid.clone(), s.server_id.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let proxy_clients = app.proxy_registry.list_clients();
 
     let servers_h = (3 + servers.len().max(1)) as u16;
 
@@ -227,7 +218,7 @@ fn draw(frame: &mut Frame, app: &App) {
     draw_servers(frame, servers_area, &servers, app.focused == Panel::Servers);
     draw_logs(frame, log_area, app);
     draw_footer(frame, footer_area, app);
-    draw_players(frame, players_area, &players);
+    draw_players(frame, players_area, &proxy_clients);
     draw_proxies(frame, proxies_area, &app.proxy_registry);
     draw_routing_rules(frame, routing_area, &routing_rules);
 }
@@ -249,24 +240,26 @@ fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
 
 // -- Player mapping table ------------------------------------------------------
 
-fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
-    let count = players.len();
+fn draw_players(frame: &mut Frame, area: Rect, clients: &[crate::proxy_registry::ClientInfo]) {
+    let count = clients.len();
 
     let header = Row::new([
         Cell::from("Server").style(Style::default().fg(Color::Yellow).bold()),
         Cell::from("SteamID64").style(Style::default().fg(Color::Yellow).bold()),
+        Cell::from("IP").style(Style::default().fg(Color::Yellow).bold()),
     ])
     .height(1);
 
-    let mut sorted_players: Vec<&(String, String)> = players.iter().collect();
-    sorted_players.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut sorted: Vec<&crate::proxy_registry::ClientInfo> = clients.iter().collect();
+    sorted.sort_by(|a, b| a.backend_server_id.cmp(&b.backend_server_id));
 
-    let rows: Vec<Row> = sorted_players
+    let rows: Vec<Row> = sorted
         .iter()
-        .map(|(sid, server_id)| {
+        .map(|c| {
             Row::new([
-                Cell::from(server_id.as_str()).style(Style::default().fg(Color::Cyan)),
-                Cell::from(sid.as_str()),
+                Cell::from(c.backend_server_id.as_str()).style(Style::default().fg(Color::Cyan)),
+                Cell::from(c.steam_id_64.as_str()),
+                Cell::from(c.client_ip.as_str()).style(Style::default().fg(Color::DarkGray)),
             ])
         })
         .collect();
@@ -278,7 +271,7 @@ fn draw_players(frame: &mut Frame, area: Rect, players: &[(String, String)]) {
         rows
     };
 
-    let widths = [Constraint::Length(10), Constraint::Length(17)];
+    let widths = [Constraint::Length(10), Constraint::Length(17), Constraint::Min(7)];
 
     let title = format!(" Players ({count}) ");
     let table = Table::new(display_rows, widths)

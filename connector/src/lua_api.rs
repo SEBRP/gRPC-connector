@@ -1,4 +1,5 @@
 use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 use gmod::lua::State;
 use crate::runtime::{self, Command, Response};
 
@@ -6,6 +7,11 @@ static LAST_PLAYER_SIDS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::
 static NETWORK_PLAYERS_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static SERVER_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static ROUTING_RULES_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+
+static LAST_SERVER_INFO: LazyLock<Mutex<(i32, String, Instant)>> =
+    LazyLock::new(|| Mutex::new((-1, String::new(), Instant::now())));
+
+const SERVER_INFO_POLL_SECS: u64 = 15;
 
 #[lua_function]
 unsafe fn connect(lua: State) -> i32 {
@@ -135,16 +141,6 @@ unsafe fn get_connected_servers(lua: State) -> i32 {
     1 // Lua runtime takes the top value; util below is discarded with the frame
 }
 
-/// MultiServer.UpdateServerInfo(bot_count, password)
-/// Called from Lua to update dynamic server info (bot count, sv_password).
-#[lua_function]
-unsafe fn update_server_info(lua: State) -> i32 {
-    let bot_count = lua.check_integer(1) as i32;
-    let password = lua.check_string(2).to_string();
-    runtime::send_command(Command::UpdateServerInfo { bot_count, password });
-    0
-}
-
 #[lua_function]
 unsafe fn think(lua: State) -> i32 {
     lua.get_global(lua_string!("player"));
@@ -177,6 +173,40 @@ unsafe fn think(lua: State) -> i32 {
             *last = current_sids.clone();
             drop(last);
             runtime::send_command(Command::UpdatePlayers { sids: current_sids });
+        }
+    }
+
+    // ── Poll bot count & sv_password (throttled to ~15s) ──────────────
+    {
+        let mut info = LAST_SERVER_INFO.lock().unwrap();
+        if info.2.elapsed().as_secs() >= SERVER_INFO_POLL_SECS {
+            // player.GetBots()
+            lua.get_global(lua_string!("player"));
+            lua.get_field(-1, lua_string!("GetBots"));
+            lua.pcall_ignore(0, 1);
+            let bot_count = lua.len(lua.get_top()) as i32;
+            lua.pop(); // pop bots list
+            lua.pop(); // pop player lib
+
+            // GetConVar("sv_password"):GetString()
+            lua.get_global(lua_string!("GetConVar"));
+            lua.push_string("sv_password");
+            lua.pcall_ignore(1, 1); // stack: convar
+            lua.get_field(-1, lua_string!("GetString"));
+            lua.push_value(-2); // push convar as self
+            lua.pcall_ignore(1, 1); // stack: convar, password_str
+            let password = lua.get_string(-1)
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            lua.pop(); // pop password_str
+            lua.pop(); // pop convar
+
+            if bot_count != info.0 || password != info.1 {
+                info.0 = bot_count;
+                info.1 = password.clone();
+                runtime::send_command(Command::UpdateServerInfo { bot_count, password });
+            }
+            info.2 = Instant::now();
         }
     }
 
@@ -406,9 +436,6 @@ pub unsafe fn register(lua: State) {
 
     lua.push_function(get_connected_servers);
     lua.set_field(-2, lua_string!("GetConnectedServers"));
-
-    lua.push_function(update_server_info);
-    lua.set_field(-2, lua_string!("UpdateServerInfo"));
 
     lua.push_function(get_player_real_ip);
     lua.set_field(-2, lua_string!("GetPlayerRealIP"));

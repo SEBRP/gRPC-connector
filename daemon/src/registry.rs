@@ -149,7 +149,7 @@ impl Registry {
             metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
 
             // Notify proxies: server went offline
-            self.notify_proxies_server_offline(&server.server_id);
+            self.notify_proxies_server_removed(&server.server_id);
             self.notify_proxies_full_config();
             true
         } else {
@@ -335,7 +335,7 @@ impl Registry {
 
         for s in &stale {
             self.servers.remove(&s.session_id);
-            self.notify_proxies_server_offline(&s.server_id);
+            self.notify_proxies_server_removed(&s.server_id);
         }
         if !stale.is_empty() {
             metrics::counter!("grpc_servers_reaped_total").increment(stale.len() as u64);
@@ -353,7 +353,6 @@ impl Registry {
                 event: Some(proxy_proto::proxy_event::Event::ServerStatus(
                     proxy_proto::ServerStatusUpdate {
                         server_id: info.server_id.clone(),
-                        online: true,
                         player_count: info.player_count,
                         bot_count: info.bot_count,
                         max_players: info.max_players,
@@ -386,7 +385,6 @@ impl Registry {
                                 max_players: s.max_players,
                                 player_count: s.player_count,
                                 bot_count: s.bot_count,
-                                online: true,
                                 password: s.password.clone(),
                             }),
                         },
@@ -396,16 +394,12 @@ impl Registry {
         }
     }
 
-    fn notify_proxies_server_offline(&self, server_id: &str) {
+    fn notify_proxies_server_removed(&self, server_id: &str) {
         self.with_proxy_registry(|pr| {
             pr.broadcast(proxy_proto::ProxyEvent {
-                event: Some(proxy_proto::proxy_event::Event::ServerStatus(
-                    proxy_proto::ServerStatusUpdate {
+                event: Some(proxy_proto::proxy_event::Event::ServerRemoved(
+                    proxy_proto::ServerRemovedUpdate {
                         server_id: server_id.to_string(),
-                        online: false,
-                        player_count: 0,
-                        bot_count: 0,
-                        max_players: 0,
                     },
                 )),
             });
@@ -443,7 +437,6 @@ impl Registry {
                         max_players: s.max_players,
                         player_count: s.player_count,
                         bot_count: s.bot_count,
-                        online: true,
                         password: s.password.clone(),
                     }
                 })
