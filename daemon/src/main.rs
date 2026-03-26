@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
     let log_buffer = LogBuffer::new();
     let config: Config = multi_server_common::config::load_config(&config_path)?;
     let log_dir = PathBuf::from(&config.logging.log_dir);
-    let file_logger = file_logger::spawn_file_logger(log_dir);
+    let file_logger = file_logger::spawn_file_logger(log_dir, Some(log_buffer.clone()));
 
     tracing_subscriber::registry()
         .with(
