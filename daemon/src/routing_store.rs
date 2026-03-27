@@ -1,8 +1,11 @@
 //! Central store for SteamID-based routing rules.
 //!
-//! Game servers push rules via `SetRoutingRules` (full-replace semantics,
-//! last writer wins).  The daemon broadcasts a `RoutingRulesUpdate` to all
-//! proxies whenever the rule set changes.
+//! Two categories of rules coexist:
+//!
+//! - **Game-server rules** — pushed by game servers via `SetRoutingRules`
+//!   (full-replace semantics, last writer wins).
+//! - **Manual rules** — added/removed by the daemon operator through the TUI.
+//!   Game-server `replace_all` calls never touch manual rules.
 //!
 //! Rules with `ttl_seconds > 0` are automatically expired by a periodic
 //! sweep task spawned via [`spawn_ttl_sweep`].
@@ -13,6 +16,15 @@ use std::time::{Duration, Instant};
 use std::sync::RwLock;
 use tracing::info;
 
+/// Where a rule originated from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSource {
+    /// Set by a game server via gRPC.
+    GameServer,
+    /// Added manually by the operator via the daemon TUI.
+    Manual,
+}
+
 /// A single routing rule with optional TTL.
 #[derive(Debug, Clone)]
 pub struct StoredRule {
@@ -22,6 +34,7 @@ pub struct StoredRule {
     /// `None` = permanent (no expiry).
     pub expires_at: Option<Instant>,
     pub ttl_seconds: i64,
+    pub source: RuleSource,
 }
 
 /// Thread-safe routing rule store.
@@ -37,13 +50,41 @@ impl RoutingStore {
         }
     }
 
-    /// Full-replace: discard all existing rules and install `rules`.
-    /// Returns the new rule count.
+    /// Replace all **game-server** rules while preserving manual rules.
+    /// Returns the total rule count after replacement.
     pub fn replace_all(&self, rules: Vec<StoredRule>) -> usize {
-        let count = rules.len();
-        *self.inner.write().unwrap() = rules;
+        let mut store = self.inner.write().unwrap();
+        // Keep manual rules, drop all game-server rules.
+        store.retain(|r| r.source == RuleSource::Manual);
+        store.extend(rules);
+        let count = store.len();
         metrics::gauge!("routing_rules_active").set(count as f64);
         count
+    }
+
+    /// Add or update a manual routing rule (upsert by steam_id_64).
+    /// Returns the total rule count.
+    pub fn upsert_manual(&self, rule: StoredRule) -> usize {
+        let mut store = self.inner.write().unwrap();
+        // Remove existing manual rule for the same SteamID.
+        store.retain(|r| !(r.source == RuleSource::Manual && r.steam_id_64 == rule.steam_id_64));
+        store.push(rule);
+        let count = store.len();
+        metrics::gauge!("routing_rules_active").set(count as f64);
+        count
+    }
+
+    /// Remove a manual routing rule by steam_id_64.
+    /// Returns `true` if a rule was removed.
+    pub fn remove_manual(&self, steam_id_64: &str) -> bool {
+        let mut store = self.inner.write().unwrap();
+        let before = store.len();
+        store.retain(|r| !(r.source == RuleSource::Manual && r.steam_id_64 == steam_id_64));
+        let removed = before > store.len();
+        if removed {
+            metrics::gauge!("routing_rules_active").set(store.len() as f64);
+        }
+        removed
     }
 
     /// Read a snapshot of all (non-expired) rules.
@@ -54,6 +95,21 @@ impl RoutingStore {
             .unwrap()
             .iter()
             .filter(|r| r.expires_at.map_or(true, |exp| exp > now))
+            .cloned()
+            .collect()
+    }
+
+    /// Read a snapshot of only manual (non-expired) rules.
+    pub fn manual_snapshot(&self) -> Vec<StoredRule> {
+        let now = Instant::now();
+        self.inner
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.source == RuleSource::Manual
+                    && r.expires_at.map_or(true, |exp| exp > now)
+            })
             .cloned()
             .collect()
     }
