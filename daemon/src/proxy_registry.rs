@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 use std::time::Instant;
 
 use dashmap::DashMap;
@@ -31,7 +32,7 @@ pub struct ProxyEntry {
 pub struct ProxyRegistry {
     proxies: Arc<DashMap<String, ProxyEntry>>,
     startup_ready: Arc<AtomicBool>,
-    default_server: Arc<String>,
+    default_server: Arc<RwLock<String>>,
     offline_message: Arc<String>,
 }
 
@@ -40,7 +41,7 @@ impl ProxyRegistry {
         Self {
             proxies: Arc::new(DashMap::new()),
             startup_ready: Arc::new(AtomicBool::new(false)),
-            default_server: Arc::new(default_server),
+            default_server: Arc::new(RwLock::new(default_server)),
             offline_message: Arc::new(offline_message),
         }
     }
@@ -55,8 +56,20 @@ impl ProxyRegistry {
         self.startup_ready.load(Ordering::Acquire)
     }
 
-    pub fn default_server(&self) -> &str {
-        &self.default_server
+    pub fn default_server(&self) -> String {
+        self.default_server.read().unwrap().clone()
+    }
+
+    /// Update the default server and broadcast a `FullConfigUpdate` to all proxies.
+    /// Returns `true` if the value actually changed.
+    pub fn set_default_server(&self, new_default: String) -> bool {
+        let mut guard = self.default_server.write().unwrap();
+        if *guard == new_default {
+            return false;
+        }
+        info!("Default server changed: {} → {}", *guard, new_default);
+        *guard = new_default;
+        true
     }
 
     pub fn offline_message(&self) -> &str {

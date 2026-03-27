@@ -308,6 +308,7 @@ impl MultiServerService for MultiServerImpl {
                 priority: r.priority,
                 expires_at: routing_store::ttl_to_expiry(r.ttl_seconds),
                 ttl_seconds: r.ttl_seconds,
+                source: routing_store::RuleSource::GameServer,
             })
             .collect();
 

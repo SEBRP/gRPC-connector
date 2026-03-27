@@ -194,7 +194,7 @@ impl ProxyServiceImpl {
         ProxyConfig {
             servers,
             routing_rules,
-            default_server_id: self.proxy_registry.default_server().to_string(),
+            default_server_id: self.proxy_registry.default_server(),
             offline_message: self.proxy_registry.offline_message().to_string(),
         }
     }
@@ -240,6 +240,48 @@ fn stored_rules_to_proto(rules: &[StoredRule]) -> Vec<RoutingRule> {
             ttl_seconds: r.ttl_seconds,
         })
         .collect()
+}
+
+/// Broadcast a `FullConfigUpdate` to all connected proxies.
+pub fn broadcast_full_config(
+    proxy_registry: &ProxyRegistry,
+    game_registry: &Registry,
+    routing_store: &RoutingStore,
+) {
+    let servers: Vec<BackendServer> = if proxy_registry.is_startup_ready() {
+        game_registry
+            .list_servers()
+            .into_iter()
+            .map(|s| BackendServer {
+                server_id: s.server_id,
+                address: s.server_address,
+                max_players: s.max_players,
+                player_count: s.player_count,
+                bot_count: s.bot_count,
+                password: s.password,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let routing_rules = stored_rules_to_proto(&routing_store.snapshot());
+
+    let config = ProxyConfig {
+        servers,
+        routing_rules,
+        default_server_id: proxy_registry.default_server(),
+        offline_message: proxy_registry.offline_message().to_string(),
+    };
+
+    let event = ProxyEvent {
+        event: Some(proxy_proto::proxy_event::Event::FullConfig(
+            FullConfigUpdate {
+                config: Some(config),
+            },
+        )),
+    };
+    proxy_registry.broadcast(event);
 }
 
 /// Broadcast a `RoutingRulesUpdate` to all connected proxies.
