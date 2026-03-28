@@ -14,8 +14,7 @@
     { "type": "datasource", "id": "prometheus", "name": "Prometheus" },
     { "type": "panel", "id": "timeseries", "name": "Time series" },
     { "type": "panel", "id": "stat", "name": "Stat" },
-    { "type": "panel", "id": "table", "name": "Table" },
-    { "type": "panel", "id": "barchart", "name": "Bar chart" }
+    { "type": "panel", "id": "table", "name": "Table" }
   ],
   "id": null,
   "uid": "daemon-overview",
@@ -557,60 +556,6 @@
       },
       "targets": [
         { "expr": "increase(player_transfers_total[1m]) > 0", "legendFormat": "{{result}}" }
-      ]
-    },
-
-    {
-      "title": "Totals & Breakdown",
-      "type": "row",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 89 },
-      "collapsed": false
-    },
-    {
-      "title": "Player Transfers (all time)",
-      "type": "barchart",
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 90 },
-      "fieldConfig": {
-        "defaults": {
-          "color": { "mode": "palette-classic" }
-        }
-      },
-      "options": { "orientation": "horizontal" },
-      "targets": [
-        { "expr": "player_transfers_total", "legendFormat": "{{result}}", "instant": true }
-      ]
-    },
-    {
-      "title": "Proxy Events by Type (all time)",
-      "type": "barchart",
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 90 },
-      "fieldConfig": {
-        "defaults": {
-          "color": { "mode": "palette-classic" }
-        }
-      },
-      "options": { "orientation": "horizontal" },
-      "targets": [
-        { "expr": "sum by (event_type) (proxy_events_pushed_total)", "legendFormat": "{{event_type}}", "instant": true }
-      ]
-    },
-    {
-      "title": "Server Lifecycle (all time)",
-      "type": "barchart",
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 90 },
-      "fieldConfig": {
-        "defaults": {
-          "color": { "mode": "palette-classic" }
-        }
-      },
-      "options": { "orientation": "horizontal" },
-      "targets": [
-        { "expr": "grpc_registrations_total", "legendFormat": "Registrations", "instant": true },
-        { "expr": "grpc_unregistrations_total", "legendFormat": "Unregistrations", "instant": true },
-        { "expr": "grpc_servers_reaped_total", "legendFormat": "Reaped", "instant": true }
       ]
     }
   ]
