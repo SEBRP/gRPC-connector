@@ -1,19 +1,22 @@
-# Multi Server gRPC Connector & Fast Joining for Seamless Experiences
+# Multi Server gRPC Connector
 
-## TODO
+gRPC-based connector between game servers, the daemon, and the proxy. The daemon is the single source of truth for server config, health, routing rules, and player metadata.
 
-- the gmod module should send the count of players and nextbots (voice bots) separately to the connector so we can calculate the free slots
-- all gmod server will always start with 128 slots
-- the connector is supposed to receive transfer requests from players to other servers connected to the daemon and forward these requests to the proxy
-- the daemon should take the ip informations he receives from the proxy and forward it {to all gmod servers|to the one the player is currently on} so the module can save the real ip of an player in an separate GetRealIPAddress Method on the player object
-- the module should read its configuration from an toml file in the garrysmod folder instead of lua code
+## Open
+
+- Gmod module should send player and nextbot (voice bot) counts separately so we can calculate free slots
+- All gmod servers will always start with 128 slots
+- Connector should forward transfer requests from players to the proxy
+- Daemon should forward real IP info from proxy to game servers for `GetRealIPAddress`
+- Module should read config from TOML file in the garrysmod folder instead of Lua code
+- Modularize & cleanup daemon code
+- Remove redundant raw-counter Grafana panels (voice relay dashboard: 5 stat panels, daemon dashboard: 3 bar charts)
+- Fix Proxy Rating & not showing up in recently played on servers
 
 ## Later
 
-- GM Hostname Tool soll Netzwerk PlayerCount anzeigen
-- Nur eine Verbindung pro iP:Port zulassen um lua refresh zu verhindern (mehrere verbindungen)
-
-## Multi Server Konzept
+- GM Hostname Tool should show network-wide player count
+- Only allow one connection per IP:Port to prevent Lua refresh exploits
 
 - Managment Addon (in GAS?)
   - Pilot kann Spieler zu anderem Server schicken, Spieler werden gewhitelistet für 15 min und cl gefragt zu wechseln
