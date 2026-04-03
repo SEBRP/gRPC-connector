@@ -44,12 +44,11 @@ impl ProxyService for ProxyServiceImpl {
         }
 
         let session_id = Uuid::new_v4().to_string();
-        let (event_tx, _) = mpsc::channel::<ProxyEvent>(PROXY_EVENT_CHANNEL_SIZE);
 
         let config = self.build_proxy_config();
 
         self.proxy_registry
-            .register(session_id.clone(), req.proxy_id, event_tx);
+            .register(session_id.clone(), req.proxy_id);
 
         Ok(Response::new(RegisterProxyResponse {
             session_id,
@@ -71,13 +70,9 @@ impl ProxyService for ProxyServiceImpl {
 
         let (event_tx, event_rx) = mpsc::channel::<ProxyEvent>(PROXY_EVENT_CHANNEL_SIZE);
 
-        // Re-register with fresh sender so the stream actually receives events.
-        // (The sender created in register_proxy was a placeholder.)
-        if let Some(proxy_id) = self.proxy_registry.proxy_id_for_session(&req.session_id) {
-            self.proxy_registry.unregister(&req.session_id);
-            self.proxy_registry
-                .register(req.session_id.clone(), proxy_id, event_tx);
-        }
+        // Wire up the live sender for this stream.
+        self.proxy_registry
+            .set_sender(&req.session_id, event_tx);
 
         // Push initial full config as the first event.
         let config = self.build_proxy_config();

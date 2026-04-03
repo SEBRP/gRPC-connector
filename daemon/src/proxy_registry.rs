@@ -22,7 +22,7 @@ pub struct ClientInfo {
 pub struct ProxyEntry {
     pub session_id: String,
     pub proxy_id: String,
-    pub event_tx: mpsc::Sender<proxy_proto::ProxyEvent>,
+    pub event_tx: Option<mpsc::Sender<proxy_proto::ProxyEvent>>,
     pub connected_clients: Vec<ClientInfo>,
     pub registered_at: Instant,
 }
@@ -76,12 +76,12 @@ impl ProxyRegistry {
         &self.offline_message
     }
 
-    /// Register a proxy and store its event sender. Returns the new session_id.
+    /// Register a proxy. The event sender starts as `None` and is set when
+    /// the proxy calls `Subscribe`.
     pub fn register(
         &self,
         session_id: String,
         proxy_id: String,
-        event_tx: mpsc::Sender<proxy_proto::ProxyEvent>,
     ) {
         info!("Proxy '{proxy_id}' registered (session {session_id})");
         self.proxies.insert(
@@ -89,7 +89,7 @@ impl ProxyRegistry {
             ProxyEntry {
                 session_id,
                 proxy_id,
-                event_tx,
+                event_tx: None,
                 connected_clients: Vec::new(),
                 registered_at: Instant::now(),
             },
@@ -110,8 +110,19 @@ impl ProxyRegistry {
         self.proxies.contains_key(session_id)
     }
 
-    pub fn proxy_id_for_session(&self, session_id: &str) -> Option<String> {
-        self.proxies.get(session_id).map(|e| e.proxy_id.clone())
+    /// Set the event sender for a proxy session (called when Subscribe
+    /// establishes the event stream). Returns `true` if the session was found.
+    pub fn set_sender(
+        &self,
+        session_id: &str,
+        event_tx: mpsc::Sender<proxy_proto::ProxyEvent>,
+    ) -> bool {
+        if let Some(mut entry) = self.proxies.get_mut(session_id) {
+            entry.event_tx = Some(event_tx);
+            true
+        } else {
+            false
+        }
     }
 
     /// Store a client connect report from a proxy.
@@ -155,34 +166,38 @@ impl ProxyRegistry {
     /// Push a ProxyEvent to a single proxy by session_id.
     pub fn send_to_proxy(&self, session_id: &str, event: proxy_proto::ProxyEvent) {
         if let Some(entry) = self.proxies.get(session_id) {
-            if entry.event_tx.try_send(event).is_err() {
-                warn!(
-                    "Proxy '{}' event channel full or closed, dropping event",
-                    entry.proxy_id
-                );
+            if let Some(tx) = &entry.event_tx {
+                if tx.try_send(event).is_err() {
+                    warn!(
+                        "Proxy '{}' event channel full or closed, dropping event",
+                        entry.proxy_id
+                    );
+                }
             }
         }
     }
 
-    /// Broadcast a ProxyEvent to all connected proxies.
+    /// Broadcast a ProxyEvent to all connected proxies that have a live sender.
     pub fn broadcast(&self, event: proxy_proto::ProxyEvent) {
         let event_type = proxy_event_type_label(&event);
         let mut sent = 0u64;
         for entry in self.proxies.iter() {
-            if entry.event_tx.try_send(event.clone()).is_ok() {
-                sent += 1;
-            } else {
-                warn!(
-                    "Proxy '{}' event channel full or closed, dropping event",
-                    entry.proxy_id
-                );
+            if let Some(tx) = &entry.event_tx {
+                if tx.try_send(event.clone()).is_ok() {
+                    sent += 1;
+                } else {
+                    warn!(
+                        "Proxy '{}' event channel full or closed, dropping event",
+                        entry.proxy_id
+                    );
+                }
+                metrics::counter!(
+                    "proxy_events_pushed_total",
+                    "event_type" => event_type.to_string(),
+                    "proxy_id" => entry.proxy_id.clone(),
+                )
+                .increment(1);
             }
-            metrics::counter!(
-                "proxy_events_pushed_total",
-                "event_type" => event_type.to_string(),
-                "proxy_id" => entry.proxy_id.clone(),
-            )
-            .increment(1);
         }
         if sent > 0 {
             tracing::debug!("Broadcast {event_type} to {sent} proxy(ies)");
