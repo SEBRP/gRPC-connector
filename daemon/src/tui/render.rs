@@ -9,7 +9,7 @@ use ratatui::{
 };
 
 use multi_server_common::tui as shared_tui;
-use crate::routing_store::{RuleSource, StoredRule};
+use crate::routing_store::StoredRule;
 
 use super::app::{
     ALL_PAGES, App, ConfigSection, InputMode, Page, RuleField,
@@ -66,50 +66,23 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     let proxy_clients = app.proxy_registry.list_clients();
 
     let servers_h = (3 + servers.len().max(1)) as u16;
-
-    let [left_area, right_area] =
-        Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
-            .areas(area);
-
-    let [servers_area, log_area] =
-        Layout::vertical([
-            Constraint::Length(servers_h),
-            Constraint::Min(0),
-        ])
-        .areas(left_area);
-
-    // Right sidebar: players on top, proxies & routing below
     let proxy_count = app.proxy_registry.len();
-    let routing_rules = app.routing_store.snapshot();
-    let routing_h = (3 + routing_rules.len().max(1).min(8)) as u16;
     let proxy_h = (3 + proxy_count.max(1).min(4)) as u16;
-
-    let [players_area, proxies_area, routing_area] =
+    // Top row: servers (left) + proxies (right), rest for players
+    let [top_area, players_area] =
         Layout::vertical([
+            Constraint::Length(servers_h.max(proxy_h)),
             Constraint::Min(4),
-            Constraint::Length(proxy_h),
-            Constraint::Length(routing_h),
         ])
-        .areas(right_area);
+        .areas(area);
+
+    let [servers_area, proxies_area] =
+        Layout::horizontal([Constraint::Percentage(75), Constraint::Percentage(25)])
+            .areas(top_area);
 
     draw_servers_table(frame, servers_area, &servers);
-    draw_dashboard_logs(frame, log_area, app);
-    draw_players(frame, players_area, &proxy_clients);
     draw_proxies(frame, proxies_area, &app.proxy_registry);
-    draw_routing_rules(frame, routing_area, &routing_rules);
-}
-
-fn draw_dashboard_logs(frame: &mut Frame, area: Rect, app: &App) {
-    shared_tui::draw_tracing_log_panel(
-        frame,
-        area,
-        "Daemon Log",
-        app.page == Page::Dashboard,
-        &app.logs,
-        app.log_level,
-        app.auto_scroll,
-        app.log_scroll,
-    );
+    draw_players(frame, players_area, &proxy_clients);
 }
 
 fn draw_players(frame: &mut Frame, area: Rect, clients: &[crate::proxy_registry::ClientInfo]) {
@@ -185,50 +158,6 @@ fn draw_proxies(frame: &mut Frame, area: Rect, proxy_registry: &crate::proxy_reg
     let widths = [Constraint::Min(8), Constraint::Length(7), Constraint::Length(8)];
 
     let title = format!(" Proxies ({count}) ");
-    let table = Table::new(display_rows, widths)
-        .header(header)
-        .block(Block::bordered().title(title).bold());
-
-    frame.render_widget(table, area);
-}
-
-fn draw_routing_rules(frame: &mut Frame, area: Rect, rules: &[StoredRule]) {
-    let count = rules.len();
-
-    let header = Row::new([
-        Cell::from("SteamID64").style(Style::default().fg(Color::Yellow).bold()),
-        Cell::from("Target").style(Style::default().fg(Color::Yellow).bold()),
-        Cell::from("Pri").style(Style::default().fg(Color::Yellow).bold()),
-        Cell::from("Src").style(Style::default().fg(Color::Yellow).bold()),
-    ])
-    .height(1);
-
-    let rows: Vec<Row> = rules
-        .iter()
-        .map(|r| {
-            let src = match r.source {
-                RuleSource::GameServer => "GS",
-                RuleSource::Manual => "OP",
-            };
-            Row::new([
-                Cell::from(r.steam_id_64.as_str()),
-                Cell::from(r.target_server_id.as_str()).style(Style::default().fg(Color::Cyan)),
-                Cell::from(r.priority.to_string()),
-                Cell::from(src).style(Style::default().fg(Color::DarkGray)),
-            ])
-        })
-        .collect();
-
-    let display_rows: Vec<Row> = if rows.is_empty() {
-        vec![Row::new([Cell::from("--- none ---")
-            .style(Style::default().fg(Color::DarkGray))])]
-    } else {
-        rows
-    };
-
-    let widths = [Constraint::Length(17), Constraint::Min(6), Constraint::Length(3), Constraint::Length(3)];
-
-    let title = format!(" Routing ({count}) ");
     let table = Table::new(display_rows, widths)
         .header(header)
         .block(Block::bordered().title(title).bold());
