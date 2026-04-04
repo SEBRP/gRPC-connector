@@ -7,6 +7,7 @@ use tokio::time;
 use tracing::Level;
 
 use multi_server_common::log_buffer::LogBuffer;
+use crate::player_registry::PlayerRegistry;
 use crate::proxy_registry::ProxyRegistry;
 use crate::registry::Registry;
 use crate::routing_store::RoutingStore;
@@ -21,11 +22,12 @@ pub(super) async fn run_app(
     registry: Registry,
     proxy_registry: ProxyRegistry,
     routing_store: RoutingStore,
+    player_registry: PlayerRegistry,
     log_buffer: LogBuffer,
 ) -> anyhow::Result<()> {
     let mut events = EventStream::new();
     let mut ticker = time::interval(Duration::from_millis(250));
-    let mut app = App::new(registry, proxy_registry, routing_store, log_buffer);
+    let mut app = App::new(registry, proxy_registry, routing_store, player_registry, log_buffer);
 
     loop {
         tokio::select! {
@@ -82,10 +84,6 @@ fn handle_key(app: &mut App, code: KeyCode, _modifiers: KeyModifiers) {
 fn handle_dashboard_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Tab => app.next_page(),
-        KeyCode::Char('1') => app.log_level = Level::ERROR,
-        KeyCode::Char('2') => app.log_level = Level::WARN,
-        KeyCode::Char('3') => app.log_level = Level::INFO,
-        KeyCode::Char('4') => app.log_level = Level::DEBUG,
         _ => {}
     }
 }
