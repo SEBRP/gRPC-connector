@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
@@ -9,21 +10,13 @@ use tracing::{info, warn};
 
 use crate::proxy_proto;
 
-/// Information about a single player connected through a proxy.
-#[derive(Debug, Clone)]
-pub struct ClientInfo {
-    pub steam_id_64: String,
-    pub client_ip: String,
-    pub client_port: u32,
-    pub backend_server_id: String,
-}
-
 /// A connected proxy instance.
 pub struct ProxyEntry {
     pub session_id: String,
     pub proxy_id: String,
     pub event_tx: Option<mpsc::Sender<proxy_proto::ProxyEvent>>,
-    pub connected_clients: Vec<ClientInfo>,
+    /// Steam IDs of clients currently connected through this proxy.
+    pub connected_steam_ids: HashSet<String>,
     pub registered_at: Instant,
 }
 
@@ -60,8 +53,7 @@ impl ProxyRegistry {
         self.default_server.read().unwrap().clone()
     }
 
-    /// Update the default server and broadcast a `FullConfigUpdate` to all proxies.
-    /// Returns `true` if the value actually changed.
+    /// Update the default server. Returns `true` if the value actually changed.
     pub fn set_default_server(&self, new_default: String) -> bool {
         let mut guard = self.default_server.write().unwrap();
         if *guard == new_default {
@@ -78,11 +70,7 @@ impl ProxyRegistry {
 
     /// Register a proxy. The event sender starts as `None` and is set when
     /// the proxy calls `Subscribe`.
-    pub fn register(
-        &self,
-        session_id: String,
-        proxy_id: String,
-    ) {
+    pub fn register(&self, session_id: String, proxy_id: String) {
         info!("Proxy '{proxy_id}' registered (session {session_id})");
         self.proxies.insert(
             session_id.clone(),
@@ -90,7 +78,7 @@ impl ProxyRegistry {
                 session_id,
                 proxy_id,
                 event_tx: None,
-                connected_clients: Vec::new(),
+                connected_steam_ids: HashSet::new(),
                 registered_at: Instant::now(),
             },
         );
@@ -110,6 +98,11 @@ impl ProxyRegistry {
         self.proxies.contains_key(session_id)
     }
 
+    /// Return the proxy_id for a session, if registered.
+    pub fn proxy_id_for_session(&self, session_id: &str) -> Option<String> {
+        self.proxies.get(session_id).map(|e| e.proxy_id.clone())
+    }
+
     /// Set the event sender for a proxy session (called when Subscribe
     /// establishes the event stream). Returns `true` if the session was found.
     pub fn set_sender(
@@ -125,25 +118,23 @@ impl ProxyRegistry {
         }
     }
 
-    /// Store a client connect report from a proxy.
-    pub fn report_client_connect(&self, session_id: &str, client: ClientInfo) {
+    /// Record that a client connected through a proxy session.
+    pub fn report_client_connect(&self, session_id: &str, steam_id_64: String) {
         if let Some(mut entry) = self.proxies.get_mut(session_id) {
-            entry.connected_clients.push(client);
+            entry.connected_steam_ids.insert(steam_id_64);
             metrics::counter!("proxy_client_reports_total", "proxy_id" => entry.proxy_id.clone())
                 .increment(1);
         }
     }
 
-    /// Remove a client from a proxy's connected_clients list by SteamID.
+    /// Record that a client disconnected from a proxy session.
     pub fn report_client_disconnect(&self, session_id: &str, steam_id_64: &str) {
         if let Some(mut entry) = self.proxies.get_mut(session_id) {
-            let before = entry.connected_clients.len();
-            entry.connected_clients.retain(|c| c.steam_id_64 != steam_id_64);
-            let removed = before - entry.connected_clients.len();
-            if removed > 0 {
+            let removed = entry.connected_steam_ids.remove(steam_id_64);
+            if removed {
                 info!(
                     "Proxy '{}': client {} disconnected ({} remaining)",
-                    entry.proxy_id, steam_id_64, entry.connected_clients.len()
+                    entry.proxy_id, steam_id_64, entry.connected_steam_ids.len()
                 );
             }
         }
@@ -151,16 +142,10 @@ impl ProxyRegistry {
 
     /// Find which proxy session holds a given SteamID.
     pub fn find_proxy_for_player(&self, steam_id_64: &str) -> Option<String> {
-        for entry in self.proxies.iter() {
-            if entry
-                .connected_clients
-                .iter()
-                .any(|c| c.steam_id_64 == steam_id_64)
-            {
-                return Some(entry.session_id.clone());
-            }
-        }
-        None
+        self.proxies
+            .iter()
+            .find(|e| e.connected_steam_ids.contains(steam_id_64))
+            .map(|e| e.session_id.clone())
     }
 
     /// Push a ProxyEvent to a single proxy by session_id.
@@ -209,26 +194,37 @@ impl ProxyRegistry {
         self.proxies.len()
     }
 
+    /// Remove stale clients from every proxy's `connected_steam_ids` by
+    /// cross-referencing against the set of SteamIDs that are actually known
+    /// to the player registry.  Any SteamID not present in `live_steam_ids`
+    /// is treated as disconnected and purged.
+    ///
+    /// This handles the case where a pre-handshake disconnect (steam_id == 0)
+    /// or a lost gRPC disconnect report leaves a ghost entry in the set.
+    pub fn cleanup_stale_clients(&self, live_steam_ids: &HashSet<String>) {
+        for mut entry in self.proxies.iter_mut() {
+            let before = entry.connected_steam_ids.len();
+            entry.connected_steam_ids.retain(|id| live_steam_ids.contains(id));
+            let removed = before - entry.connected_steam_ids.len();
+            if removed > 0 {
+                warn!(
+                    "Proxy '{}': purged {} stale client(s) from connected set ({} remaining)",
+                    entry.proxy_id, removed, entry.connected_steam_ids.len()
+                );
+            }
+        }
+    }
+
     /// List proxy entries for TUI display: (proxy_id, client_count, uptime).
     pub fn list_entries(&self) -> Vec<(String, usize, std::time::Duration)> {
         let now = std::time::Instant::now();
         self.proxies
             .iter()
-            .map(|e| {
-                (
-                    e.proxy_id.clone(),
-                    e.connected_clients.len(),
-                    now.duration_since(e.registered_at),
-                )
-            })
-            .collect()
-    }
-
-    /// List all connected clients across all proxies for TUI display.
-    pub fn list_clients(&self) -> Vec<ClientInfo> {
-        self.proxies
-            .iter()
-            .flat_map(|e| e.connected_clients.clone())
+            .map(|e| (
+                e.proxy_id.clone(),
+                e.connected_steam_ids.len(),
+                now.duration_since(e.registered_at),
+            ))
             .collect()
     }
 }

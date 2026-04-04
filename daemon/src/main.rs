@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod player_registry;
 mod proxy_registry;
 mod proxy_service;
 mod registry;
@@ -26,6 +27,7 @@ use tracing_subscriber::prelude::*;
 use config::Config;
 use multi_server_common::file_logger;
 use multi_server_common::log_buffer::{LogBuffer, TuiLogLayer};
+use player_registry::PlayerRegistry;
 use proto::multi_server_service_server::MultiServerServiceServer;
 use proxy_proto::proxy_service_server::ProxyServiceServer;
 use proxy_registry::ProxyRegistry;
@@ -77,6 +79,9 @@ async fn main() -> Result<()> {
     let routing_store = RoutingStore::new();
     registry.set_routing_store(routing_store.clone());
 
+    let player_registry = PlayerRegistry::new();
+    registry.set_player_registry(player_registry.clone());
+
     // Periodic TTL sweep for routing rules — broadcast updates when rules expire.
     {
         let proxy_reg = proxy_registry.clone();
@@ -104,6 +109,8 @@ async fn main() -> Result<()> {
 
     {
         let registry = registry.clone();
+        let player_reg = player_registry.clone();
+        let proxy_reg = proxy_registry.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(10));
             loop {
@@ -114,8 +121,13 @@ async fn main() -> Result<()> {
                         "Reaped stale server {} ({}) [id: {}] — heartbeat timeout",
                         server.hostname, server.server_address, server.server_id
                     );
-                    registry.broadcast_server_list_update(&server.server_id);
                 }
+                // Sweep players not seen for 2× heartbeat interval.
+                player_reg.reap_stale(heartbeat_timeout * 2);
+                // Purge stale proxy client entries whose SteamIDs are no longer
+                // in the player registry (handles lost disconnect reports and
+                // pre-handshake disconnects where steam_id was never known).
+                proxy_reg.cleanup_stale_clients(&player_reg.live_steam_ids());
             }
         });
     }
@@ -161,6 +173,7 @@ async fn main() -> Result<()> {
         proxy_registry: proxy_registry.clone(),
         game_registry: registry.clone(),
         routing_store: routing_store.clone(),
+        player_registry: player_registry.clone(),
     };
 
     let mut proxy_grpc_server = Server::builder().tls_config(tls_config)?;
@@ -190,7 +203,7 @@ async fn main() -> Result<()> {
     // no TTY and ratatui would panic, so we fall back to plain log output and just
     // park the task until Ctrl-C.
     if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        tui::run(registry, proxy_registry, routing_store, log_buffer).await?;
+        tui::run(registry, proxy_registry, routing_store, player_registry, log_buffer).await?;
     } else {
         info!("No TTY detected — running in headless mode (logs only)");
         tokio::signal::ctrl_c().await?;

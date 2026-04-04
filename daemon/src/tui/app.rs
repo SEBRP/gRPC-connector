@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use tracing::Level;
 
 use multi_server_common::log_buffer::{LogBuffer, LogEntry};
+use crate::player_registry::PlayerRegistry;
 use crate::proxy_registry::ProxyRegistry;
 use crate::proxy_service;
 use crate::registry::Registry;
@@ -159,6 +160,7 @@ pub(crate) struct App {
     pub(crate) registry: Registry,
     pub(crate) proxy_registry: ProxyRegistry,
     pub(crate) routing_store: RoutingStore,
+    pub(crate) player_registry: PlayerRegistry,
     pub(crate) log_buffer: LogBuffer,
     pub(crate) logs: VecDeque<LogEntry>,
     pub(crate) log_level: Level,
@@ -180,12 +182,14 @@ impl App {
         registry: Registry,
         proxy_registry: ProxyRegistry,
         routing_store: RoutingStore,
+        player_registry: PlayerRegistry,
         log_buffer: LogBuffer,
     ) -> Self {
         Self {
             registry,
             proxy_registry,
             routing_store,
+            player_registry,
             log_buffer,
             logs: VecDeque::with_capacity(MAX_LOG_LINES),
             log_level: Level::INFO,
@@ -234,13 +238,17 @@ impl App {
         }
     }
 
+    fn broadcast_rules(&self) {
+        let snapshot = self.routing_store.snapshot();
+        proxy_service::broadcast_routing_rules(&self.proxy_registry, &snapshot);
+    }
+
     pub(crate) fn delete_manual_rule(&mut self) {
         let rules = self.routing_store.manual_snapshot();
         if let Some(r) = rules.get(self.rule_cursor) {
             let steam_id = r.steam_id_64.clone();
             if self.routing_store.remove_manual(&steam_id) {
-                let snapshot = self.routing_store.snapshot();
-                proxy_service::broadcast_routing_rules(&self.proxy_registry, &snapshot);
+                self.broadcast_rules();
                 tracing::info!("Removed manual routing rule for {steam_id}");
             }
         }
@@ -258,8 +266,7 @@ impl App {
             if let Some(rule) = editor.to_rule() {
                 let steam_id = rule.steam_id_64.clone();
                 self.routing_store.upsert_manual(rule);
-                let snapshot = self.routing_store.snapshot();
-                proxy_service::broadcast_routing_rules(&self.proxy_registry, &snapshot);
+                self.broadcast_rules();
                 tracing::info!("Added/updated manual routing rule for {steam_id}");
             }
         }

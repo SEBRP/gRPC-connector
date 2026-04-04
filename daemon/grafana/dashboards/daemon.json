@@ -255,10 +255,10 @@
       },
       "options": { "showHeader": true, "footer": { "show": false } },
       "transformations": [
-        { "id": "sortBy", "options": { "sort": [{ "field": "server_id" }] } }
+        { "id": "sortBy", "options": { "sort": [{ "field": "server_id", "desc": false }] } }
       ],
       "targets": [
-        { "expr": "grpc_server_info", "legendFormat": "", "instant": true, "format": "table" }
+        { "expr": "grpc_server_info{server_id=~\"$server_id\"}", "legendFormat": "", "instant": true, "format": "table" }
       ]
     },
     {
