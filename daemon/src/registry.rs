@@ -199,6 +199,8 @@ impl Registry {
             metrics::counter!("grpc_heartbeats_total").increment(1);
             metrics::gauge!("grpc_players_per_server", "server_id" => info.server_id.clone())
                 .set(info.player_count as f64);
+            metrics::gauge!("grpc_bots_per_server", "server_id" => info.server_id.clone())
+                .set(info.bot_count as f64);
             metrics::gauge!("grpc_server_info",
                 "server_id" => info.server_id.clone(),
                 "map" => info.map.clone(),

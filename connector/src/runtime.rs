@@ -80,6 +80,9 @@ pub enum Response {
     RoutingRules {
         rules: Vec<RoutingRuleEntry>,
     },
+    ProxyList {
+        proxies: Vec<ProxyEntry>,
+    },
     TransferResult {
         accepted: bool,
         error: String,
@@ -105,6 +108,12 @@ pub struct ServerEntry {
 pub struct NetworkPlayersEntry {
     pub server_id: String,
     pub steam_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProxyEntry {
+    pub proxy_id: String,
+    pub address: String,
 }
 
 use std::sync::Mutex;
