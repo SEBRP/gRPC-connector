@@ -46,10 +46,20 @@ impl ProxyService for ProxyServiceImpl {
         }
 
         let session_id = Uuid::new_v4().to_string();
-        let config = build_proxy_config(&self.proxy_registry, &self.game_registry, &self.routing_store);
 
         self.proxy_registry
-            .register(session_id.clone(), req.proxy_id);
+            .register(session_id.clone(), req.proxy_id, req.proxy_address);
+
+        // Build config after registration so the new proxy is included.
+        let config = build_proxy_config_for_session(
+            &self.proxy_registry,
+            &self.game_registry,
+            &self.routing_store,
+            &session_id,
+        );
+
+        // Notify existing proxies and game servers about the new proxy list.
+        broadcast_proxy_list(&self.proxy_registry, &self.game_registry);
 
         Ok(Response::new(RegisterProxyResponse {
             session_id,
@@ -72,8 +82,13 @@ impl ProxyService for ProxyServiceImpl {
         let (event_tx, event_rx) = mpsc::channel::<ProxyEvent>(PROXY_EVENT_CHANNEL_SIZE);
         self.proxy_registry.set_sender(&req.session_id, event_tx);
 
-        // Push initial full config as the first event.
-        let config = build_proxy_config(&self.proxy_registry, &self.game_registry, &self.routing_store);
+        // Push initial full config as the first event (excluding self from proxy list).
+        let config = build_proxy_config_for_session(
+            &self.proxy_registry,
+            &self.game_registry,
+            &self.routing_store,
+            &req.session_id,
+        );
         let init_event = ProxyEvent {
             event: Some(proxy_proto::proxy_event::Event::FullConfig(
                 FullConfigUpdate { config: Some(config) },
@@ -85,11 +100,13 @@ impl ProxyService for ProxyServiceImpl {
 
         let session_id = req.session_id.clone();
         let proxy_registry = self.proxy_registry.clone();
+        let game_registry = self.game_registry.clone();
         let stream = ReceiverStream::new(event_rx).map(Ok);
         let stream = DropNotifyStream {
             inner: Box::pin(stream),
             session_id,
             proxy_registry,
+            game_registry,
         };
 
         Ok(Response::new(Box::pin(stream)))
@@ -161,6 +178,7 @@ struct DropNotifyStream {
     inner: Pin<Box<dyn Stream<Item = Result<ProxyEvent, Status>> + Send + 'static>>,
     session_id: String,
     proxy_registry: ProxyRegistry,
+    game_registry: Registry,
 }
 
 impl Stream for DropNotifyStream {
@@ -179,6 +197,8 @@ impl Drop for DropNotifyStream {
         warn!("Proxy subscribe stream dropped (session {})", self.session_id);
         self.proxy_registry.unregister(&self.session_id);
         metrics::gauge!("proxy_subscribe_streams_active").decrement(1.0);
+        // Notify remaining proxies and game servers about the updated proxy list.
+        broadcast_proxy_list(&self.proxy_registry, &self.game_registry);
     }
 }
 
@@ -199,7 +219,7 @@ pub fn servers_to_backend(servers: &[ConnectedServer]) -> Vec<BackendServer> {
         .collect()
 }
 
-/// Build a `ProxyConfig` snapshot from current state.
+/// Build a `ProxyConfig` snapshot from current state (includes all proxies).
 pub fn build_proxy_config(
     proxy_registry: &ProxyRegistry,
     game_registry: &Registry,
@@ -215,6 +235,28 @@ pub fn build_proxy_config(
         routing_rules: stored_rules_to_proto(&routing_store.snapshot()),
         default_server_id: proxy_registry.default_server(),
         offline_message: proxy_registry.offline_message().to_string(),
+        proxies: proxy_registry.list_proxy_infos(),
+    }
+}
+
+/// Build a `ProxyConfig` for a specific session (excludes that proxy from the proxy list).
+pub fn build_proxy_config_for_session(
+    proxy_registry: &ProxyRegistry,
+    game_registry: &Registry,
+    routing_store: &RoutingStore,
+    session_id: &str,
+) -> ProxyConfig {
+    let servers = if proxy_registry.is_startup_ready() {
+        servers_to_backend(&game_registry.list_servers_full())
+    } else {
+        Vec::new()
+    };
+    ProxyConfig {
+        servers,
+        routing_rules: stored_rules_to_proto(&routing_store.snapshot()),
+        default_server_id: proxy_registry.default_server(),
+        offline_message: proxy_registry.offline_message().to_string(),
+        proxies: proxy_registry.list_proxy_infos_excluding(session_id),
     }
 }
 
@@ -308,6 +350,36 @@ pub fn broadcast_server_removed(proxy_registry: &ProxyRegistry, server_id: &str)
             },
         )),
     });
+}
+
+/// Broadcast the current proxy list to all proxies and game servers.
+/// Each proxy receives the full list and filters out itself by proxy_id.
+pub fn broadcast_proxy_list(proxy_registry: &ProxyRegistry, game_registry: &Registry) {
+    let all_infos = proxy_registry.list_proxy_infos();
+
+    proxy_registry.broadcast(ProxyEvent {
+        event: Some(proxy_proto::proxy_event::Event::ProxyList(
+            proxy_proto::ProxyListUpdate {
+                proxies: all_infos.clone(),
+            },
+        )),
+    });
+
+    // Push to game servers via internal hook.
+    #[derive(serde::Serialize)]
+    struct Entry {
+        proxy_id: String,
+        address: String,
+    }
+    let entries: Vec<Entry> = all_infos
+        .iter()
+        .map(|p| Entry {
+            proxy_id: p.proxy_id.clone(),
+            address: p.address.clone(),
+        })
+        .collect();
+    let args_json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+    game_registry.broadcast_event("", "__MultiServer_ProxyList".into(), args_json);
 }
 
 fn stored_rules_to_proto(rules: &[StoredRule]) -> Vec<RoutingRule> {

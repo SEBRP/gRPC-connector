@@ -262,10 +262,26 @@
       ]
     },
     {
+      "title": "Bots Per Server",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 22 },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "fillOpacity": 15, "lineWidth": 2, "stacking": { "mode": "none" } },
+          "color": { "mode": "palette-classic" }
+        }
+      },
+      "options": { "tooltip": { "mode": "multi" } },
+      "targets": [
+        { "expr": "grpc_bots_per_server{server_id=~\"$server_id\"}", "legendFormat": "{{server_id}}" }
+      ]
+    },
+    {
       "title": "Registrations / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 22 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 30 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars" },
@@ -282,7 +298,7 @@
       "title": "Heartbeats / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 22 },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 30 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 15, "lineWidth": 2 },
@@ -298,7 +314,7 @@
       "title": "Servers Reaped / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 22 },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 30 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars" },
@@ -321,14 +337,14 @@
     {
       "title": "Proxy Management",
       "type": "row",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 30 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 38 },
       "collapsed": false
     },
     {
       "title": "Active Proxies Over Time",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 31 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 39 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2 },
@@ -343,7 +359,7 @@
       "title": "Proxy Subscribe Streams Over Time",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 31 },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 39 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2 },
@@ -358,7 +374,7 @@
       "title": "Proxy Registrations / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 31 },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 39 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars" },
@@ -374,7 +390,7 @@
       "title": "Proxy Client Reports / min (by proxy)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 39 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 47 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars", "stacking": { "mode": "normal" } },
@@ -390,7 +406,7 @@
       "title": "Real IP Reports / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 39 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 47 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 15, "lineWidth": 2 },
@@ -406,14 +422,14 @@
     {
       "title": "Events & Broadcasting",
       "type": "row",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 47 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 55 },
       "collapsed": false
     },
     {
       "title": "Events Broadcast / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2 },
@@ -429,7 +445,7 @@
       "title": "Event Receivers Over Time",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 56 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 15, "lineWidth": 2 },
@@ -444,7 +460,7 @@
       "title": "Proxy Events Pushed / min (by type)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 64 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars", "stacking": { "mode": "normal" } },
@@ -460,7 +476,7 @@
       "title": "Proxy Events Pushed / min (by proxy)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 56 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 64 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars", "stacking": { "mode": "normal" } },
@@ -476,7 +492,7 @@
       "title": "gRPC Subscriptions / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 64 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 72 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 15, "lineWidth": 2, "drawStyle": "bars" },
@@ -492,14 +508,14 @@
     {
       "title": "Routing & Transfers",
       "type": "row",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 72 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 80 },
       "collapsed": false
     },
     {
       "title": "Active Routing Rules Over Time",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 73 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 81 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2 },
@@ -514,7 +530,7 @@
       "title": "Routing Rules Set / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 73 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 81 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars" },
@@ -530,7 +546,7 @@
       "title": "Routing Rules Expired / min",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 81 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 89 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars" },
@@ -546,7 +562,7 @@
       "title": "Player Transfers / min (by result)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 81 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 89 },
       "fieldConfig": {
         "defaults": {
           "custom": { "fillOpacity": 20, "lineWidth": 2, "drawStyle": "bars", "stacking": { "mode": "normal" } },

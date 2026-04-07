@@ -14,6 +14,8 @@ use crate::proxy_proto;
 pub struct ProxyEntry {
     pub session_id: String,
     pub proxy_id: String,
+    /// Public address (ip:port) players use to connect to this proxy.
+    pub proxy_address: String,
     pub event_tx: Option<mpsc::Sender<proxy_proto::ProxyEvent>>,
     /// Steam IDs of clients currently connected through this proxy.
     pub connected_steam_ids: HashSet<String>,
@@ -70,13 +72,14 @@ impl ProxyRegistry {
 
     /// Register a proxy. The event sender starts as `None` and is set when
     /// the proxy calls `Subscribe`.
-    pub fn register(&self, session_id: String, proxy_id: String) {
-        info!("Proxy '{proxy_id}' registered (session {session_id})");
+    pub fn register(&self, session_id: String, proxy_id: String, proxy_address: String) {
+        info!("Proxy '{proxy_id}' registered at {proxy_address} (session {session_id})");
         self.proxies.insert(
             session_id.clone(),
             ProxyEntry {
                 session_id,
                 proxy_id,
+                proxy_address,
                 event_tx: None,
                 connected_steam_ids: HashSet::new(),
                 registered_at: Instant::now(),
@@ -215,6 +218,30 @@ impl ProxyRegistry {
         }
     }
 
+    /// All online proxies as proto `ProxyInfo` entries.
+    pub fn list_proxy_infos(&self) -> Vec<proxy_proto::ProxyInfo> {
+        self.proxies
+            .iter()
+            .filter(|e| !e.proxy_address.is_empty())
+            .map(|e| proxy_proto::ProxyInfo {
+                proxy_id: e.proxy_id.clone(),
+                address: e.proxy_address.clone(),
+            })
+            .collect()
+    }
+
+    /// All online proxies excluding one session (for sending to that proxy).
+    pub fn list_proxy_infos_excluding(&self, exclude_session: &str) -> Vec<proxy_proto::ProxyInfo> {
+        self.proxies
+            .iter()
+            .filter(|e| !e.proxy_address.is_empty() && e.session_id != exclude_session)
+            .map(|e| proxy_proto::ProxyInfo {
+                proxy_id: e.proxy_id.clone(),
+                address: e.proxy_address.clone(),
+            })
+            .collect()
+    }
+
     /// List proxy entries for TUI display: (proxy_id, client_count, uptime).
     pub fn list_entries(&self) -> Vec<(String, usize, std::time::Duration)> {
         let now = std::time::Instant::now();
@@ -237,6 +264,7 @@ fn proxy_event_type_label(event: &proxy_proto::ProxyEvent) -> &'static str {
         Some(proxy_proto::proxy_event::Event::FullConfig(_)) => "full_config",
         Some(proxy_proto::proxy_event::Event::TransferCmd(_)) => "transfer_command",
         Some(proxy_proto::proxy_event::Event::ServerRemoved(_)) => "server_removed",
+        Some(proxy_proto::proxy_event::Event::ProxyList(_)) => "proxy_list",
         None => "unknown",
     }
 }

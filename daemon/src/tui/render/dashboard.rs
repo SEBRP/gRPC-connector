@@ -134,6 +134,7 @@ fn draw_servers_table(
         Cell::from("Map").style(HEADER_STYLE),
         Cell::from("Gamemode").style(HEADER_STYLE),
         Cell::from("Players").style(HEADER_STYLE),
+        Cell::from("Bots").style(HEADER_STYLE),
         Cell::from("Heartbeat").style(HEADER_STYLE),
     ])
     .height(1);
@@ -145,9 +146,17 @@ fn draw_servers_table(
             let hb_str = shared_tui::format_elapsed(elapsed);
             let hb_color = shared_tui::staleness_color(elapsed, 25, 25);
 
-            let players = format!("{}/{}", s.player_count, s.max_players);
+            // Players column shows real players only (bot-free), against the
+            // player-visible cap (max_players minus bot slots).
+            let effective_max = (s.max_players - s.bot_count).max(0);
+            let players = format!("{}/{}", s.player_count, effective_max);
             let player_color = if s.player_count > 0 {
                 Color::Green
+            } else {
+                Color::DarkGray
+            };
+            let bot_color = if s.bot_count > 0 {
+                Color::Yellow
             } else {
                 Color::DarkGray
             };
@@ -159,6 +168,7 @@ fn draw_servers_table(
                 Cell::from(s.map.clone()),
                 Cell::from(s.gamemode.clone()),
                 Cell::from(players).style(Style::default().fg(player_color)),
+                Cell::from(s.bot_count.to_string()).style(Style::default().fg(bot_color)),
                 Cell::from(hb_str).style(Style::default().fg(hb_color)),
             ])
         })
@@ -171,6 +181,7 @@ fn draw_servers_table(
         Constraint::Min(8),
         Constraint::Length(10),
         Constraint::Length(8),
+        Constraint::Length(5),
         Constraint::Length(9),
     ];
 

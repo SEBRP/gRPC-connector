@@ -7,6 +7,9 @@ static LAST_PLAYER_SIDS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::
 static NETWORK_PLAYERS_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static SERVER_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static ROUTING_RULES_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static PROXY_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static PROXY_LIST: LazyLock<Mutex<Vec<runtime::ProxyEntry>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// `sv_password` read once at module load time.  The password is unlikely to
 /// change while the server is running, and `GetConVar("sv_password")` is
@@ -288,6 +291,12 @@ unsafe fn think(lua: State) -> i32 {
                     lua.pop(); // pop hook table
                 }
             }
+            Response::ProxyList { proxies } => {
+                if let Ok(json) = serde_json::to_string(&proxies) {
+                    *PROXY_LIST_JSON.lock().unwrap() = json;
+                }
+                *PROXY_LIST.lock().unwrap() = proxies;
+            }
             Response::TransferResult { accepted, error } => {
                 // Fire hook.Run("MultiServer_TransferResult", accepted, error)
                 lua.get_global(lua_string!("hook"));
@@ -382,6 +391,35 @@ unsafe fn get_cached_routing_rules(lua: State) -> i32 {
     1
 }
 
+/// MultiServer.GetProxyList() -> table
+/// Returns the list of online proxies as a Lua table.
+/// Format: `{ { proxy_id="eu-1", address="1.2.3.4:27015" }, ... }`
+#[lua_function]
+unsafe fn get_proxy_list(lua: State) -> i32 {
+    let json = PROXY_LIST_JSON.lock().unwrap().clone();
+    if json.is_empty() {
+        lua.new_table();
+        return 1;
+    }
+    lua.get_global(lua_string!("util"));
+    lua.get_field(-1, lua_string!("JSONToTable"));
+    lua.push_string(&json);
+    lua.pcall_ignore(1, 1);
+    1
+}
+
+/// MultiServer.GetDirectConnectMessage() -> string
+/// Returns the rejection message (with proxy addresses filled in) shown to
+/// players who connect directly to a backend game server. Use this from the
+/// `CheckPassword` Lua hook to point players at the available proxies.
+#[lua_function]
+unsafe fn get_direct_connect_message(lua: State) -> i32 {
+    let proxies = PROXY_LIST.lock().unwrap().clone();
+    let msg = crate::rejection_messages::render_direct_connect(&proxies);
+    lua.push_string(&msg);
+    1
+}
+
 /// MultiServer.SetRoutingRules(rules_table)
 /// Pushes a full-replace set of routing rules to the daemon.
 /// rules_table is an array of {steam_id_64, target_server_id, priority?, ttl_seconds?}.
@@ -466,6 +504,12 @@ pub unsafe fn register(lua: State) {
 
     lua.push_function(set_routing_rules);
     lua.set_field(-2, lua_string!("SetRoutingRules"));
+
+    lua.push_function(get_proxy_list);
+    lua.set_field(-2, lua_string!("GetProxyList"));
+
+    lua.push_function(get_direct_connect_message);
+    lua.set_field(-2, lua_string!("GetDirectConnectMessage"));
 
     lua.set_global(lua_string!("MultiServer"));
 
