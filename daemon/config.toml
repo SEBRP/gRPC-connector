@@ -6,7 +6,7 @@
 # Address the gRPC server binds to (game servers connect here)
 listen_addr = "0.0.0.0:50051"
 # Optional Prometheus metrics endpoint
-# metrics_bind = "0.0.0.0:9100"
+metrics_bind = "0.0.0.0:9100"
 
 [tls]
 # Path to the daemon's TLS server certificate (PEM)
@@ -29,10 +29,6 @@ listen_addr = "0.0.0.0:50052"
 # (lets game servers reconnect and report their state first)
 startup_delay_secs = 60
 # Default server for routing when no rules match
-default_server = "lobby"
+default_server = "gmod-dev-1"
 # Message shown to players when all servers are offline
 offline_message = "Server is currently offline. Please try again later."
-
-[logging]
-# Directory for daily log files (YYYY/MM/DD.log)
-log_dir = "logs"

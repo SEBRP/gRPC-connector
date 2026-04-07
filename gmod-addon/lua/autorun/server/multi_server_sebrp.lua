@@ -34,16 +34,7 @@ timer.Create("MultiServer_AwaitIP", 1, 0, function()
 
     print("[MultiServer] IP resolved: " .. ip .. " — connecting to daemon as '" .. SERVER_ID .. "'...")
 
-    MultiServer.Connect(
-        DAEMON_ADDRESS,
-        SERVER_ID,
-        ip,
-        GetHostName(),
-        game.GetMap(),
-        engine.ActiveGamemode(),
-        game.MaxPlayers(),
-        TLS
-    )
+    MultiServer.Connect(DAEMON_ADDRESS, SERVER_ID, TLS)
 end)
 
 -- ─── Example: broadcast player join / leave events ────────────────────────────

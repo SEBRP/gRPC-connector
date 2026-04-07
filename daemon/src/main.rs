@@ -42,7 +42,11 @@ async fn main() -> Result<()> {
     let config: Config = multi_server_common::config::load_config(&config_path)?;
 
     let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    tracing_init::init_tracing(is_tty, &log_buffer, Some(&config.logging.log_dir));
+    tracing_init::init_tracing(
+        is_tty,
+        &log_buffer,
+        std::path::Path::new("/var/grpc-daemon/logs"),
+    );
 
     let listen_addr = config.server.listen_addr.parse()?;
     let heartbeat_timeout = Duration::from_secs(config.health.heartbeat_timeout_secs);
