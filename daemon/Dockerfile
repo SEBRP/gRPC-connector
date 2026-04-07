@@ -74,13 +74,13 @@ COPY --from=builder /tmp/daemon /app/daemon
 COPY daemon/config.toml /app/config.toml
 
 # Logs + certs directories with correct ownership
-RUN mkdir -p /logs /app/certs && chown appuser:appuser /logs /app/certs
+RUN mkdir -p /var/grpc-daemon/logs /app/certs && chown -R appuser:appuser /var/grpc-daemon /app/certs
 
 USER appuser
 
 EXPOSE 50051
 EXPOSE 50052
-VOLUME ["/logs"]
+VOLUME ["/var/grpc-daemon/logs"]
 
 ENTRYPOINT ["/app/daemon"]
 CMD ["--config", "/app/config.toml"]

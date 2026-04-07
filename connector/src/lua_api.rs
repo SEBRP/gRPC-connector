@@ -23,16 +23,11 @@ const SERVER_INFO_POLL_SECS: u64 = 15;
 
 #[lua_function]
 unsafe fn connect(lua: State) -> i32 {
-    let address        = lua.check_string(1).to_string();
-    let server_id      = lua.check_string(2).to_string();
-    let server_address = lua.check_string(3).to_string();
-    let hostname       = lua.check_string(4).to_string();
-    let map            = lua.check_string(5).to_string();
-    let gamemode       = lua.check_string(6).to_string();
-    let max_players    = lua.check_integer(7) as i32;
+    let address   = lua.check_string(1).to_string();
+    let server_id = lua.check_string(2).to_string();
 
-    lua.check_table(8);
-    let tls_idx = 8;
+    lua.check_table(3);
+    let tls_idx = 3;
 
     lua.get_field(tls_idx, lua_string!("ca_cert"));
     let ca_cert_path = lua.check_string(-1).to_string();
@@ -49,6 +44,15 @@ unsafe fn connect(lua: State) -> i32 {
     lua.get_field(tls_idx, lua_string!("server_name"));
     let tls_server_name = lua.check_string(-1).to_string();
     lua.pop();
+
+    // Pull server info directly from gmod globals instead of forcing the
+    // Lua side to pass them as arguments.
+    let info = read_server_info(lua);
+    let server_address = info.server_address;
+    let hostname       = info.hostname;
+    let map            = info.map;
+    let gamemode       = info.gamemode;
+    let max_players    = info.max_players;
 
     runtime::send_command(Command::Connect {
         address,
@@ -441,6 +445,62 @@ unsafe fn set_routing_rules(lua: State) -> i32 {
 
     runtime::send_command(Command::SetRoutingRules { rules });
     0
+}
+
+struct ServerInfo {
+    server_address: String,
+    hostname: String,
+    map: String,
+    gamemode: String,
+    max_players: i32,
+}
+
+/// Pull server info (IP/hostname/map/gamemode/max players) directly from
+/// gmod globals so the Lua side does not have to plumb them through.
+unsafe fn read_server_info(lua: State) -> ServerInfo {
+    ServerInfo {
+        server_address: call_global_string(lua, "game", "GetIPAddress"),
+        hostname: call_bare_global_string(lua, "GetHostName"),
+        map: call_global_string(lua, "game", "GetMap"),
+        gamemode: call_global_string(lua, "engine", "ActiveGamemode"),
+        max_players: call_global_int(lua, "game", "MaxPlayers"),
+    }
+}
+
+/// Calls `<lib>.<func>()` and returns the resulting string (empty on failure).
+unsafe fn call_global_string(lua: State, lib: &str, func: &str) -> String {
+    let lib_c = std::ffi::CString::new(lib).unwrap();
+    let fn_c = std::ffi::CString::new(func).unwrap();
+    lua.get_global(lib_c.as_ptr());
+    lua.get_field(-1, fn_c.as_ptr());
+    lua.pcall_ignore(0, 1);
+    let s = lua.get_string(-1).map(|s| s.to_string()).unwrap_or_default();
+    lua.pop(); // result
+    lua.pop(); // lib
+    s
+}
+
+/// Calls `<lib>.<func>()` and returns the resulting integer (0 on failure).
+unsafe fn call_global_int(lua: State, lib: &str, func: &str) -> i32 {
+    let lib_c = std::ffi::CString::new(lib).unwrap();
+    let fn_c = std::ffi::CString::new(func).unwrap();
+    lua.get_global(lib_c.as_ptr());
+    lua.get_field(-1, fn_c.as_ptr());
+    lua.pcall_ignore(0, 1);
+    let n = lua.to_integer(-1) as i32;
+    lua.pop(); // result
+    lua.pop(); // lib
+    n
+}
+
+/// Calls a top-level global function `<func>()` and returns the resulting string.
+unsafe fn call_bare_global_string(lua: State, func: &str) -> String {
+    let fn_c = std::ffi::CString::new(func).unwrap();
+    lua.get_global(fn_c.as_ptr());
+    lua.pcall_ignore(0, 1);
+    let s = lua.get_string(-1).map(|s| s.to_string()).unwrap_or_default();
+    lua.pop();
+    s
 }
 
 /// Read `sv_password` from `garrysmod/cfg/server.cfg`.

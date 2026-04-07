@@ -6,8 +6,6 @@ pub struct Config {
     pub tls: TlsConfig,
     pub health: HealthConfig,
     pub proxy: ProxyConfig,
-    #[serde(default)]
-    pub logging: LoggingConfig,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -43,6 +41,4 @@ pub struct ProxyConfig {
     /// Message shown to players when all servers are offline
     pub offline_message: String,
 }
-
-pub use multi_server_common::config::LoggingConfig;
 
