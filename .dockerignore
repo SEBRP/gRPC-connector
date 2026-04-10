@@ -7,15 +7,17 @@
 
 # ── Rust build artefacts ──────────────────────────────────────────────────────
 daemon/target/
+daemon/grafana
+
 connector/target/
 
 # ── Connector (not part of the daemon build) ─────────────────────────────────
 connector/
+gmod-addon/
+.github/
 
-# ── Private key files — NEVER bake these into an image layer ─────────────────
-# (they are mounted at runtime via docker-compose volumes)
-daemon/certs/*.key
-daemon/certs/servers/
+*.key
+*.csr
 
 # ── Misc ──────────────────────────────────────────────────────────────────────
 *.bat

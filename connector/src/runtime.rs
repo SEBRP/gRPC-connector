@@ -31,7 +31,30 @@ pub enum Command {
     },
     GetServerList,
     GetNetworkPlayers,
+    UpdateServerInfo {
+        bot_count: i32,
+        password: String,
+    },
+    TransferPlayer {
+        steam_id_64: String,
+        target_server_id: String,
+    },
+    GetRoutingRules,
+    SetRoutingRules {
+        rules: Vec<RoutingRuleEntry>,
+    },
     Reconnect,
+}
+
+/// A single routing rule for the `SetRoutingRules` / `GetRoutingRules` commands.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RoutingRuleEntry {
+    pub steam_id_64: String,
+    pub target_server_id: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub ttl_seconds: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +77,16 @@ pub enum Response {
     NetworkPlayers {
         entries: Vec<NetworkPlayersEntry>,
     },
+    RoutingRules {
+        rules: Vec<RoutingRuleEntry>,
+    },
+    ProxyList {
+        proxies: Vec<ProxyEntry>,
+    },
+    TransferResult {
+        accepted: bool,
+        error: String,
+    },
     Error {
         context: String,
         message: String,
@@ -75,6 +108,12 @@ pub struct ServerEntry {
 pub struct NetworkPlayersEntry {
     pub server_id: String,
     pub steam_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProxyEntry {
+    pub proxy_id: String,
+    pub address: String,
 }
 
 use std::sync::Mutex;
@@ -177,6 +216,23 @@ async fn worker_loop(cmd_rx: Receiver<Command>, resp_tx: Sender<Response>) {
             }
             Command::GetNetworkPlayers => {
                 state.get_network_players().await;
+            }
+            Command::UpdateServerInfo { bot_count, password } => {
+                state.update_server_info(bot_count, password);
+            }
+            Command::TransferPlayer {
+                steam_id_64,
+                target_server_id,
+            } => {
+                state
+                    .request_player_transfer(steam_id_64, target_server_id)
+                    .await;
+            }
+            Command::GetRoutingRules => {
+                state.get_routing_rules().await;
+            }
+            Command::SetRoutingRules { rules } => {
+                state.set_routing_rules(rules).await;
             }
             Command::Reconnect => {
                 if state.has_connect_params() {

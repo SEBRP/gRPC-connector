@@ -1,7 +1,9 @@
-# Building
+# grpc-daemon
 
-TODO
+gRPC daemon — single source of truth for server registry, routing rules, health, and player metadata. TUI with Dashboard, Config, and Logs pages.
 
-- Scrolling Reset wenn Log Level Change
-- bots nicht mitzählen als Spieler
-- update tui and metrics
+## Building
+
+```bash
+cargo build --release
+```

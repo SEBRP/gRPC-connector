@@ -34,16 +34,7 @@ timer.Create("MultiServer_AwaitIP", 1, 0, function()
 
     print("[MultiServer] IP resolved: " .. ip .. " — connecting to daemon as '" .. SERVER_ID .. "'...")
 
-    MultiServer.Connect(
-        DAEMON_ADDRESS,
-        SERVER_ID,
-        ip,
-        GetHostName(),
-        game.GetMap(),
-        engine.ActiveGamemode(),
-        game.MaxPlayers(),
-        TLS
-    )
+    MultiServer.Connect(DAEMON_ADDRESS, SERVER_ID, TLS)
 end)
 
 -- ─── Example: broadcast player join / leave events ────────────────────────────
@@ -80,5 +71,16 @@ end)
 hook.Add("MultiServer_Chat", "MultiServer_Receive", function(source_id, data)
     for i, ply in ipairs( player.GetAll() ) do
         ply:ChatPrint("[MultiServer] Chat message from '" .. source_id .. "' - [" .. tostring(data.steam_id) .. "] " .. tostring(data.name) .. ": " .. tostring(data.message))
+    end
+end)
+
+-- ─── Reject direct connections ───────────────────────────────────────────────
+-- Players are expected to connect through a proxy, not directly to the
+-- backend game server. When the password check fails, point them at the
+-- list of online proxies. The message template lives in
+-- connector/connector/src/rejection_messages.rs.
+hook.Add("CheckPassword", "MultiServer_RejectDirectConnect", function(steamID64, ipAddress, svPassword, clPassword, name)
+    if clPassword ~= svPassword then
+        return false, MultiServer.GetDirectConnectMessage()
     end
 end)

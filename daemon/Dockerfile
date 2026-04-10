@@ -1,71 +1,86 @@
 # =============================================================================
 #  MultiServer Daemon — Docker Image
 #
-#  Build context must be the WORKSPACE ROOT (contains proto/ and daemon/).
+#  Build context is the connector repo root (contains proto/, daemon/, and
+#  server-proxy-proto/).  CI fetches proxy.proto from the server-proxy repo
+#  into server-proxy-proto/ before building (see release.yml).
 #
-#  Build manually:
-#    docker build -f daemon/Dockerfile -t multiserver-daemon:latest .
+#  Build manually (from the connector repo root):
+#    mkdir -p server-proxy-proto
+#    cp <path-to-server-proxy>/proto/proxy.proto server-proxy-proto/
+#    docker build -f daemon/Dockerfile .
 #
 #  Or use docker-compose (recommended):
 #    cd daemon && docker compose up -d --build
 # =============================================================================
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  Stage 1 — Builder
-# ─────────────────────────────────────────────────────────────────────────────
-FROM rust:1.93-slim-bookworm AS builder
+# ─── Build stage ───
+FROM rust:1.95-slim-bookworm AS builder
 
-# protox is a pure-Rust protoc implementation, so no system protobuf tools
-# are required.  pkg-config is needed in case any transitive dep links a C lib.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends pkg-config git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
-# Copy the proto definitions that build.rs locates via ../proto/
+# 1) Copy proto definitions (changes rarely)
 COPY proto/ proto/
+COPY server-proxy-proto/proxy.proto /server-proxy/proto/proxy.proto
 
-# Copy the daemon crate
-COPY daemon/ daemon/
+# 2) Copy manifests + build script (changes rarely)
+COPY daemon/Cargo.toml daemon/Cargo.lock* daemon/build.rs daemon/
+
+# 3) Dummy source to pre-build dependencies (cached layer)
+RUN mkdir daemon/src && echo "fn main() {}" > daemon/src/main.rs
 
 WORKDIR /build/daemon
 
-# Set up git credentials and compile a release binary
 RUN --mount=type=secret,id=git_token \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/daemon/target \
     echo "machine github.com login x-access-token password $(cat /run/secrets/git_token)" > ~/.netrc && \
     chmod 600 ~/.netrc && \
     CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release && \
     rm ~/.netrc
 
-# ─────────────────────────────────────────────────────────────────────────────
-#  Stage 2 — Runtime
-# ─────────────────────────────────────────────────────────────────────────────
-FROM debian:bookworm-slim AS runtime
+# 4) Copy real source and rebuild (only this layer invalidates on code changes)
+COPY daemon/src/ src/
+RUN touch src/main.rs
 
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=git_token \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/daemon/target \
+    echo "machine github.com login x-access-token password $(cat /run/secrets/git_token)" > ~/.netrc && \
+    chmod 600 ~/.netrc && \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release && \
+    rm ~/.netrc && \
+    cp target/release/sebrp_multiserver_daemon /tmp/daemon && \
+    strip /tmp/daemon
 
-# Run as a non-root user
-RUN useradd --system --no-create-home --shell /usr/sbin/nologin appuser
+# ─── Runtime stage ───
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --no-create-home --shell /usr/sbin/nologin appuser
 
 WORKDIR /app
 
-# Compiled daemon binary
-COPY --from=builder /build/daemon/target/release/sebrp_multiserver_daemon /app/daemon
+# Compiled binary
+COPY --from=builder /tmp/daemon /app/daemon
 
-# Default configuration — override at runtime by mounting /app/config.toml
-# The default already points certs to /app/certs/ (relative to WORKDIR)
+# Default config — override at runtime by mounting /app/config.toml
 COPY daemon/config.toml /app/config.toml
 
-# Placeholder certs directory — mount the real certs here at runtime
-RUN mkdir -p /app/certs && chown appuser:appuser /app/certs
+# Logs + certs directories with correct ownership
+RUN mkdir -p /var/grpc-daemon/logs /app/certs && chown -R appuser:appuser /var/grpc-daemon /app/certs
 
 USER appuser
 
-# gRPC port (matches listen_addr in config.toml)
 EXPOSE 50051
-# Prometheus metrics (HTTP)
+EXPOSE 50052
+VOLUME ["/var/grpc-daemon/logs"]
 
 ENTRYPOINT ["/app/daemon"]
+CMD ["--config", "/app/config.toml"]

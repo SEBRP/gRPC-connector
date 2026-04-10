@@ -5,9 +5,11 @@ use std::time::Instant;
 use tokio::sync::broadcast;
 use tracing::info;
 
+use crate::player_registry::PlayerRegistry;
 use crate::proto;
-use crate::proxy_proto;
 use crate::proxy_registry::ProxyRegistry;
+use crate::proxy_service;
+use crate::routing_store::RoutingStore;
 
 #[derive(Debug, Clone)]
 pub struct ConnectedServer {
@@ -84,6 +86,8 @@ pub struct Registry {
     event_tx: broadcast::Sender<proto::ServerEvent>,
     players_dirty: Arc<AtomicBool>,
     proxy_registry: Arc<std::sync::Mutex<Option<ProxyRegistry>>>,
+    routing_store: Arc<std::sync::Mutex<Option<RoutingStore>>>,
+    player_registry: Arc<std::sync::Mutex<Option<PlayerRegistry>>>,
 }
 
 impl Registry {
@@ -94,6 +98,8 @@ impl Registry {
             event_tx,
             players_dirty: Arc::new(AtomicBool::new(false)),
             proxy_registry: Arc::new(std::sync::Mutex::new(None)),
+            routing_store: Arc::new(std::sync::Mutex::new(None)),
+            player_registry: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -102,9 +108,27 @@ impl Registry {
         *self.proxy_registry.lock().unwrap() = Some(pr);
     }
 
+    /// Attach the routing store so full-config broadcasts include routing rules.
+    pub fn set_routing_store(&self, rs: RoutingStore) {
+        *self.routing_store.lock().unwrap() = Some(rs);
+    }
+
+    /// Attach the player registry so heartbeats update the unified player view.
+    pub fn set_player_registry(&self, pr: PlayerRegistry) {
+        *self.player_registry.lock().unwrap() = Some(pr);
+    }
+
     fn with_proxy_registry(&self, f: impl FnOnce(&ProxyRegistry)) {
         if let Some(ref pr) = *self.proxy_registry.lock().unwrap() {
             f(pr);
+        }
+    }
+
+    fn with_proxy_and_routing(&self, f: impl FnOnce(&ProxyRegistry, &RoutingStore)) {
+        let pr_guard = self.proxy_registry.lock().unwrap();
+        let rs_guard = self.routing_store.lock().unwrap();
+        if let (Some(pr), Some(rs)) = (&*pr_guard, &*rs_guard) {
+            f(pr, rs);
         }
     }
 
@@ -127,8 +151,6 @@ impl Registry {
         metrics::counter!("grpc_registrations_total").increment(1);
         metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
 
-        // Notify proxies: new server registered
-        self.notify_proxies_server_config(&server_id);
         self.notify_proxies_full_config();
 
         session_id
@@ -140,9 +162,11 @@ impl Registry {
             metrics::counter!("grpc_unregistrations_total").increment(1);
             metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
 
-            // Notify proxies: server went offline
-            self.notify_proxies_server_offline(&server.server_id);
+            self.with_proxy_registry(|pr| {
+                proxy_service::broadcast_server_removed(pr, &server.server_id);
+            });
             self.notify_proxies_full_config();
+            self.broadcast_server_list_update(&server.server_id);
             true
         } else {
             false
@@ -168,22 +192,32 @@ impl Registry {
             let delta = entry.update_from_info(info, steam_ids, players_updated);
             if players_updated {
                 self.players_dirty.store(true, Ordering::Relaxed);
+                if let Some(ref pr) = *self.player_registry.lock().unwrap() {
+                    pr.update_from_heartbeat(&info.server_id, &entry.player_steam_ids);
+                }
             }
             metrics::counter!("grpc_heartbeats_total").increment(1);
             metrics::gauge!("grpc_players_per_server", "server_id" => info.server_id.clone())
                 .set(info.player_count as f64);
+            metrics::gauge!("grpc_bots_per_server", "server_id" => info.server_id.clone())
+                .set(info.bot_count as f64);
             metrics::gauge!("grpc_server_info",
                 "server_id" => info.server_id.clone(),
                 "map" => info.map.clone(),
                 "gamemode" => info.gamemode.clone(),
             ).set(1.0);
 
-            // Notify proxies of changes
             if delta.counts_changed {
-                self.notify_proxies_server_status(info);
+                let snapshot = entry.clone();
+                self.with_proxy_registry(|pr| {
+                    proxy_service::broadcast_server_status(pr, &snapshot);
+                });
             }
             if delta.password_changed {
-                self.notify_proxies_server_config(&info.server_id);
+                let snapshot = entry.clone();
+                self.with_proxy_registry(|pr| {
+                    proxy_service::broadcast_server_config(pr, &snapshot);
+                });
             }
 
             true
@@ -241,10 +275,7 @@ impl Registry {
         count
     }
 
-    pub fn broadcast_network_players(&self) {
-        if !self.players_dirty.swap(false, Ordering::Relaxed) {
-            return;
-        }
+    pub fn make_network_players_event(&self) -> proto::ServerEvent {
         #[derive(serde::Serialize)]
         struct Entry {
             server_id: String,
@@ -260,21 +291,31 @@ impl Registry {
             })
             .collect();
 
-        let total: usize = entries.iter().map(|e| e.steam_ids.len()).sum();
-        let server_count = entries.len();
-        metrics::gauge!("grpc_total_players").set(total as f64);
-        info!("Network players: {} across {} server(s)", total, server_count);
-
         let args_json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
-        let event = proto::ServerEvent {
+        proto::ServerEvent {
             source_server_id: "daemon".into(),
             hook_name: "__MultiServer_NetworkPlayers".into(),
             args_json,
-        };
+        }
+    }
+
+    pub fn broadcast_network_players(&self) {
+        if !self.players_dirty.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let event = self.make_network_players_event();
+        let total: usize = self
+            .servers
+            .iter()
+            .map(|e| e.value().player_steam_ids.len())
+            .sum();
+        let server_count = self.servers.len();
+        metrics::gauge!("grpc_total_players").set(total as f64);
+        info!("Network players: {} across {} server(s)", total, server_count);
         let _ = self.event_tx.send(event);
     }
 
-    pub fn broadcast_server_list_update(&self, triggering_server_id: &str) {
+    pub fn make_server_list_event(&self, triggering_server_id: &str) -> proto::ServerEvent {
         #[derive(serde::Serialize)]
         struct Entry {
             server_id: String,
@@ -304,11 +345,15 @@ impl Registry {
             .collect();
 
         let args_json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
-        let event = proto::ServerEvent {
+        proto::ServerEvent {
             source_server_id: triggering_server_id.to_string(),
             hook_name: "__MultiServer_ServerListUpdate".into(),
             args_json,
-        };
+        }
+    }
+
+    pub fn broadcast_server_list_update(&self, triggering_server_id: &str) {
+        let event = self.make_server_list_event(triggering_server_id);
         let _ = self.event_tx.send(event);
     }
 
@@ -327,114 +372,24 @@ impl Registry {
 
         for s in &stale {
             self.servers.remove(&s.session_id);
-            self.notify_proxies_server_offline(&s.server_id);
+            self.with_proxy_registry(|pr| {
+                proxy_service::broadcast_server_removed(pr, &s.server_id);
+            });
         }
         if !stale.is_empty() {
             metrics::counter!("grpc_servers_reaped_total").increment(stale.len() as u64);
             metrics::gauge!("grpc_servers_connected").set(self.servers.len() as f64);
             self.notify_proxies_full_config();
+            for s in &stale {
+                self.broadcast_server_list_update(&s.server_id);
+            }
         }
         stale
     }
 
-    // ─── Proxy notification helpers ───────────────────────────
-
-    fn notify_proxies_server_status(&self, info: &proto::ServerInfo) {
-        self.with_proxy_registry(|pr| {
-            pr.broadcast(proxy_proto::ProxyEvent {
-                event: Some(proxy_proto::proxy_event::Event::ServerStatus(
-                    proxy_proto::ServerStatusUpdate {
-                        server_id: info.server_id.clone(),
-                        online: true,
-                        player_count: info.player_count,
-                        bot_count: info.bot_count,
-                        max_players: info.max_players,
-                    },
-                )),
-            });
-        });
-    }
-
-    fn notify_proxies_server_config(&self, server_id: &str) {
-        // Find by DashMap key first, then fall back to searching by server_id field.
-        let backend = self
-            .servers
-            .get(server_id)
-            .map(|e| e.value().clone())
-            .or_else(|| {
-                self.servers
-                    .iter()
-                    .find(|e| e.value().server_id == server_id)
-                    .map(|e| e.value().clone())
-            });
-        if let Some(s) = backend {
-            self.with_proxy_registry(|pr| {
-                pr.broadcast(proxy_proto::ProxyEvent {
-                    event: Some(proxy_proto::proxy_event::Event::ServerConfig(
-                        proxy_proto::ServerConfigUpdate {
-                            server: Some(proxy_proto::BackendServer {
-                                server_id: s.server_id.clone(),
-                                address: s.server_address.clone(),
-                                max_players: s.max_players,
-                                player_count: s.player_count,
-                                bot_count: s.bot_count,
-                                online: true,
-                                password: s.password.clone(),
-                            }),
-                        },
-                    )),
-                });
-            });
-        }
-    }
-
-    fn notify_proxies_server_offline(&self, server_id: &str) {
-        self.with_proxy_registry(|pr| {
-            pr.broadcast(proxy_proto::ProxyEvent {
-                event: Some(proxy_proto::proxy_event::Event::ServerStatus(
-                    proxy_proto::ServerStatusUpdate {
-                        server_id: server_id.to_string(),
-                        online: false,
-                        player_count: 0,
-                        bot_count: 0,
-                        max_players: 0,
-                    },
-                )),
-            });
-        });
-    }
-
     fn notify_proxies_full_config(&self) {
-        self.with_proxy_registry(|pr| {
-            let servers: Vec<proxy_proto::BackendServer> = self
-                .servers
-                .iter()
-                .map(|e| {
-                    let s = e.value();
-                    proxy_proto::BackendServer {
-                        server_id: s.server_id.clone(),
-                        address: s.server_address.clone(),
-                        max_players: s.max_players,
-                        player_count: s.player_count,
-                        bot_count: s.bot_count,
-                        online: true,
-                        password: s.password.clone(),
-                    }
-                })
-                .collect();
-
-            pr.broadcast(proxy_proto::ProxyEvent {
-                event: Some(proxy_proto::proxy_event::Event::FullConfig(
-                    proxy_proto::FullConfigUpdate {
-                        config: Some(proxy_proto::ProxyConfig {
-                            servers,
-                            routing_rules: Vec::new(),
-                            default_server_id: pr.default_server().to_string(),
-                            offline_message: pr.offline_message().to_string(),
-                        }),
-                    },
-                )),
-            });
+        self.with_proxy_and_routing(|pr, rs| {
+            proxy_service::broadcast_full_config(pr, self, rs);
         });
     }
 }

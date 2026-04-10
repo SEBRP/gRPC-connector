@@ -6,11 +6,14 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::auth;
+use crate::proxy_registry::ProxyRegistry;
+use crate::proxy_service;
 use crate::registry::Registry;
+use crate::routing_store::{self, RoutingStore};
 
 use crate::proto::{
     multi_server_service_server::MultiServerService,
-    GetRoutingRulesRequest, GetRoutingRulesResponse,
+    GameRoutingRule, GetRoutingRulesRequest, GetRoutingRulesResponse,
     HeartbeatRequest, HeartbeatResponse,
     NetworkPlayersRequest, NetworkPlayersResponse,
     PlayerTransferRequest, PlayerTransferResponse,
@@ -22,6 +25,8 @@ use crate::proto::{
 
 pub struct MultiServerImpl {
     pub registry: Registry,
+    pub routing_store: RoutingStore,
+    pub proxy_registry: ProxyRegistry,
 }
 
 #[tonic::async_trait]
@@ -181,41 +186,8 @@ impl MultiServerService for MultiServerImpl {
             }
         });
 
-        let initial_server_list = {
-            let servers = self.registry.list_servers();
-            let args_json = serde_json::to_string(&servers
-                .iter()
-                .map(|s| serde_json::json!({
-                    "server_id":      s.server_id,
-                    "server_address": s.server_address,
-                    "hostname":       s.hostname,
-                    "map":            s.map,
-                    "gamemode":       s.gamemode,
-                    "player_count":   s.player_count,
-                    "max_players":    s.max_players,
-                }))
-                .collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
-            ServerEvent {
-                source_server_id: "daemon".into(),
-                hook_name: "__MultiServer_ServerListUpdate".into(),
-                args_json,
-            }
-        };
-
-        let initial_network_players = {
-            let entries = self.registry.get_network_players();
-            let args_json = serde_json::to_string(
-                &entries.iter().map(|e| serde_json::json!({
-                    "server_id": e.server_id,
-                    "steam_ids": e.steam_ids,
-                })).collect::<Vec<_>>()
-            ).unwrap_or_else(|_| "[]".into());
-            ServerEvent {
-                source_server_id: "daemon".into(),
-                hook_name: "__MultiServer_NetworkPlayers".into(),
-                args_json,
-            }
-        };
+        let initial_server_list = self.registry.make_server_list_event("daemon");
+        let initial_network_players = self.registry.make_network_players_event();
 
         let combined = stream_iter(vec![
             Ok(initial_server_list),
@@ -262,7 +234,7 @@ impl MultiServerService for MultiServerImpl {
         Ok(Response::new(NetworkPlayersResponse { servers }))
     }
 
-    // ── Routing rules (Group G — stub implementations) ──────
+    // ── Routing rules ──────────────────────────────────────────
 
     async fn get_routing_rules(
         &self,
@@ -270,8 +242,15 @@ impl MultiServerService for MultiServerImpl {
     ) -> Result<Response<GetRoutingRulesResponse>, Status> {
         let req = request.into_inner();
         auth::require_session(&req.session_id, &self.registry)?;
-        // TODO(Group G): read from RoutingStore
-        Ok(Response::new(GetRoutingRulesResponse { rules: Vec::new() }))
+
+        let rules = self
+            .routing_store
+            .snapshot()
+            .into_iter()
+            .map(Into::into)
+            .collect();
+
+        Ok(Response::new(GetRoutingRulesResponse { rules }))
     }
 
     async fn set_routing_rules(
@@ -281,8 +260,19 @@ impl MultiServerService for MultiServerImpl {
         let req = request.into_inner();
         auth::require_session(&req.session_id, &self.registry)?;
         let label = self.registry.label_for_session(&req.session_id);
-        info!("{label} set {} routing rule(s) (stub — not persisted yet)", req.rules.len());
-        // TODO(Group G): write to RoutingStore, broadcast RoutingRulesUpdate to proxies
+
+        let stored_rules: Vec<routing_store::StoredRule> =
+            req.rules.into_iter().map(Into::into).collect();
+
+        let count = self.routing_store.replace_all(stored_rules);
+        info!("{label} set {count} routing rule(s)");
+
+        // Broadcast updated rules to all proxies.
+        let snapshot = self.routing_store.snapshot();
+        proxy_service::broadcast_routing_rules(&self.proxy_registry, &snapshot);
+
+        metrics::counter!("routing_rules_set_total").increment(1);
+
         Ok(Response::new(()))
     }
 
@@ -297,10 +287,59 @@ impl MultiServerService for MultiServerImpl {
             "{label} requested transfer: steam={} → server={}",
             req.player_steam_id_64, req.target_server_id,
         );
-        // TODO(Group G): find proxy with player, push TransferCommand
-        Ok(Response::new(PlayerTransferResponse {
-            accepted: false,
-            error: "not implemented yet".into(),
-        }))
+
+        // Find which proxy holds this player and push a TransferCommand.
+        if proxy_service::send_transfer_command(
+            &self.proxy_registry,
+            &req.player_steam_id_64,
+            &req.target_server_id,
+        ) {
+            info!(
+                "{label} transfer accepted: steam={} → {}",
+                req.player_steam_id_64, req.target_server_id,
+            );
+            metrics::counter!("player_transfers_total", "result" => "accepted").increment(1);
+            Ok(Response::new(PlayerTransferResponse {
+                accepted: true,
+                error: String::new(),
+            }))
+        } else {
+            let msg = format!(
+                "player {} not found on any connected proxy",
+                req.player_steam_id_64,
+            );
+            warn!("{label} transfer rejected: {msg}");
+            metrics::counter!("player_transfers_total", "result" => "not_found").increment(1);
+            Ok(Response::new(PlayerTransferResponse {
+                accepted: false,
+                error: msg,
+            }))
+        }
+    }
+}
+
+// -- Proto conversions ---------------------------------------------------------
+
+impl From<routing_store::StoredRule> for GameRoutingRule {
+    fn from(r: routing_store::StoredRule) -> Self {
+        GameRoutingRule {
+            steam_id_64: r.steam_id_64,
+            target_server_id: r.target_server_id,
+            priority: r.priority,
+            ttl_seconds: r.ttl_seconds,
+        }
+    }
+}
+
+impl From<GameRoutingRule> for routing_store::StoredRule {
+    fn from(r: GameRoutingRule) -> Self {
+        routing_store::StoredRule {
+            steam_id_64: r.steam_id_64,
+            target_server_id: r.target_server_id,
+            priority: r.priority,
+            expires_at: routing_store::ttl_to_expiry(r.ttl_seconds),
+            ttl_seconds: r.ttl_seconds,
+            source: routing_store::RuleSource::GameServer,
+        }
     }
 }

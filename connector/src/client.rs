@@ -7,11 +7,13 @@ use tonic::transport::Channel;
 use crate::output;
 use crate::proto::{
     multi_server_service_client::MultiServerServiceClient,
-    RegisterRequest, SendEventRequest, ServerInfo,
-    SubscribeRequest, UnregisterRequest, HeartbeatRequest,
+    GameRoutingRule, GetRoutingRulesRequest,
+    PlayerTransferRequest, RegisterRequest, SendEventRequest, ServerInfo,
+    SetRoutingRulesRequest, SubscribeRequest, UnregisterRequest, HeartbeatRequest,
     ServerListRequest, NetworkPlayersRequest,
 };
-use crate::runtime::{Response, ServerEntry, NetworkPlayersEntry};
+use crate::real_ip;
+use crate::runtime::{Response, RoutingRuleEntry, ServerEntry, NetworkPlayersEntry};
 
 const MAX_OFFLINE_QUEUE_SIZE: usize = 256;
 
@@ -36,6 +38,13 @@ struct ConnectParams {
     tls_server_name: String,
 }
 
+/// Dynamic server info updated from Lua (bot count, password).
+#[derive(Debug, Clone, Default)]
+struct DynamicServerInfo {
+    bot_count: i32,
+    password: String,
+}
+
 pub struct ClientState {
     resp_tx: Sender<Response>,
     client: Option<MultiServerServiceClient<Channel>>,
@@ -48,6 +57,7 @@ pub struct ClientState {
     alive: Arc<AtomicBool>,
 
     player_sids: Arc<Mutex<Vec<String>>>,
+    dynamic_info: Arc<Mutex<DynamicServerInfo>>,
     offline_queue: VecDeque<QueuedMessage>,
 }
 
@@ -63,6 +73,7 @@ impl ClientState {
             last_connect_params: None,
             alive: Arc::new(AtomicBool::new(false)),
             player_sids: Arc::new(Mutex::new(Vec::new())),
+            dynamic_info: Arc::new(Mutex::new(DynamicServerInfo::default())),
             offline_queue: VecDeque::new(),
         }
     }
@@ -175,6 +186,8 @@ impl ClientState {
             gamemode,
             player_count: 0,
             max_players,
+            bot_count: 0,
+            password: String::new(),
         };
 
         let resp = match client
@@ -243,6 +256,17 @@ impl ClientState {
                                 let entries: Vec<NetworkPlayersEntry> =
                                     serde_json::from_str(&event.args_json).unwrap_or_default();
                                 let _ = tx.send(Response::NetworkPlayers { entries });
+                            } else if event.hook_name == "__MultiServer_ProxyList" {
+                                let proxies: Vec<crate::runtime::ProxyEntry> =
+                                    serde_json::from_str(&event.args_json).unwrap_or_default();
+                                let _ = tx.send(Response::ProxyList { proxies });
+                            } else if event.hook_name == "__MultiServer_ClientRealIP" {
+                                // args_json: ["<steam_id_64>", "<client_ip:port>"]
+                                if let Ok(args) = serde_json::from_str::<Vec<String>>(&event.args_json) {
+                                    if args.len() >= 2 {
+                                        real_ip::set(&args[0], &args[1]);
+                                    }
+                                }
                             } else {
                                 let _ = tx.send(Response::EventReceived {
                                     source_server_id: event.source_server_id,
@@ -276,6 +300,7 @@ impl ClientState {
             let tx = self.resp_tx.clone();
             let alive_hb = alive.clone();
             let sids_arc = self.player_sids.clone();
+            let dyn_arc = self.dynamic_info.clone();
 
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -290,8 +315,11 @@ impl ClientState {
                         last_sent_sids = current_sids.clone();
                     }
 
+                    let dyn_info = dyn_arc.lock().unwrap().clone();
                     let mut current_info = hb_info.clone();
                     current_info.player_count = current_sids.len() as i32;
+                    current_info.bot_count = dyn_info.bot_count;
+                    current_info.password = dyn_info.password;
 
                     let result = hb_client
                         .heartbeat(HeartbeatRequest {
@@ -386,6 +414,12 @@ impl ClientState {
         }
     }
 
+    pub fn update_server_info(&mut self, bot_count: i32, password: String) {
+        let mut info = self.dynamic_info.lock().unwrap();
+        info.bot_count = bot_count;
+        info.password = password;
+    }
+
     pub async fn update_players(&mut self, sids: Vec<String>) {
         // Store for the heartbeat task (it holds an Arc clone).
         *self.player_sids.lock().unwrap() = sids.clone();
@@ -472,6 +506,127 @@ impl ClientState {
                     message: e.to_string(),
                 });
             }
+        }
+    }
+
+    // ── RequestPlayerTransfer ───────────────────────────
+
+    pub async fn request_player_transfer(
+        &mut self,
+        steam_id_64: String,
+        target_server_id: String,
+    ) {
+        let (client, session_id) = match (&mut self.client, &self.session_id) {
+            (Some(c), Some(s)) => (c, s.clone()),
+            _ => {
+                let _ = self.resp_tx.send(Response::Error {
+                    context: "transfer_player".into(),
+                    message: "not connected".into(),
+                });
+                return;
+            }
+        };
+
+        match client
+            .request_player_transfer(PlayerTransferRequest {
+                session_id,
+                player_steam_id_64: steam_id_64,
+                target_server_id,
+            })
+            .await
+        {
+            Ok(resp) => {
+                let r = resp.into_inner();
+                let _ = self.resp_tx.send(Response::TransferResult {
+                    accepted: r.accepted,
+                    error: r.error,
+                });
+            }
+            Err(e) => {
+                let _ = self.resp_tx.send(Response::TransferResult {
+                    accepted: false,
+                    error: e.to_string(),
+                });
+            }
+        }
+    }
+
+    // ── GetRoutingRules ───────────────────────────────────
+
+    pub async fn get_routing_rules(&mut self) {
+        let (client, session_id) = match (&mut self.client, &self.session_id) {
+            (Some(c), Some(s)) => (c, s.clone()),
+            _ => {
+                let _ = self.resp_tx.send(Response::Error {
+                    context: "get_routing_rules".into(),
+                    message: "not connected".into(),
+                });
+                return;
+            }
+        };
+
+        match client
+            .get_routing_rules(GetRoutingRulesRequest { session_id })
+            .await
+        {
+            Ok(resp) => {
+                let rules = resp
+                    .into_inner()
+                    .rules
+                    .into_iter()
+                    .map(|r| RoutingRuleEntry {
+                        steam_id_64: r.steam_id_64,
+                        target_server_id: r.target_server_id,
+                        priority: r.priority,
+                        ttl_seconds: r.ttl_seconds,
+                    })
+                    .collect();
+                let _ = self.resp_tx.send(Response::RoutingRules { rules });
+            }
+            Err(e) => {
+                let _ = self.resp_tx.send(Response::Error {
+                    context: "get_routing_rules".into(),
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
+    // ── SetRoutingRules ───────────────────────────────────
+
+    pub async fn set_routing_rules(&mut self, rules: Vec<RoutingRuleEntry>) {
+        let (client, session_id) = match (&mut self.client, &self.session_id) {
+            (Some(c), Some(s)) => (c, s.clone()),
+            _ => {
+                let _ = self.resp_tx.send(Response::Error {
+                    context: "set_routing_rules".into(),
+                    message: "not connected".into(),
+                });
+                return;
+            }
+        };
+
+        let proto_rules: Vec<GameRoutingRule> = rules
+            .into_iter()
+            .map(|r| GameRoutingRule {
+                steam_id_64: r.steam_id_64,
+                target_server_id: r.target_server_id,
+                priority: r.priority,
+                ttl_seconds: r.ttl_seconds,
+            })
+            .collect();
+
+        if let Err(e) = client
+            .set_routing_rules(SetRoutingRulesRequest {
+                session_id,
+                rules: proto_rules,
+            })
+            .await
+        {
+            let _ = self.resp_tx.send(Response::Error {
+                context: "set_routing_rules".into(),
+                message: e.to_string(),
+            });
         }
     }
 
