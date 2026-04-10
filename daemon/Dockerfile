@@ -1,21 +1,21 @@
 # =============================================================================
 #  MultiServer Daemon — Docker Image
 #
-#  Build context must be the WORKSPACE ROOT (contains proto/ and daemon/).
-#  The CI workflow must also place server-proxy/proto/proxy.proto into
-#  the build context so build.rs can find it (see connector release.yml).
+#  Build context is the connector repo root (contains proto/, daemon/, and
+#  server-proxy-proto/).  CI fetches proxy.proto from the server-proxy repo
+#  into server-proxy-proto/ before building (see release.yml).
 #
-#  Build manually (from the multi-server monorepo root):
-#    docker build -f connector/daemon/Dockerfile \
-#      --build-context proxy-proto=server-proxy/proto \
-#      connector
+#  Build manually (from the connector repo root):
+#    mkdir -p server-proxy-proto
+#    cp <path-to-server-proxy>/proto/proxy.proto server-proxy-proto/
+#    docker build -f daemon/Dockerfile .
 #
 #  Or use docker-compose (recommended):
 #    cd daemon && docker compose up -d --build
 # =============================================================================
 
 # ─── Build stage ───
-FROM rust:1.93-slim-bookworm AS builder
+FROM rust:1.95-slim-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config git ca-certificates \

@@ -261,7 +261,7 @@ impl ClientState {
                                     serde_json::from_str(&event.args_json).unwrap_or_default();
                                 let _ = tx.send(Response::ProxyList { proxies });
                             } else if event.hook_name == "__MultiServer_ClientRealIP" {
-                                // args_json: ["<steam_id_64>", "<client_ip>"]
+                                // args_json: ["<steam_id_64>", "<client_ip:port>"]
                                 if let Ok(args) = serde_json::from_str::<Vec<String>>(&event.args_json) {
                                     if args.len() >= 2 {
                                         real_ip::set(&args[0], &args[1]);
