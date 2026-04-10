@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -46,10 +47,12 @@ impl PlayerRegistry {
     /// have no existing proxy route, and removes any players for this server
     /// that are no longer in the heartbeat list.
     pub fn update_from_heartbeat(&self, server_id: &str, steam_ids: &[String]) {
+        let id_set: HashSet<&str> = steam_ids.iter().map(|s| s.as_str()).collect();
+
         // Remove players on this server that are no longer in the heartbeat.
         self.players.retain(|_, p| {
             if p.server_id == server_id {
-                steam_ids.contains(&p.steam_id_64)
+                id_set.contains(p.steam_id_64.as_str())
             } else {
                 true
             }

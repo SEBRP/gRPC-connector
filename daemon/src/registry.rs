@@ -189,11 +189,11 @@ impl Registry {
         players_updated: bool,
     ) -> bool {
         if let Some(mut entry) = self.servers.get_mut(session_id) {
-            let delta = entry.update_from_info(info, steam_ids.clone(), players_updated);
+            let delta = entry.update_from_info(info, steam_ids, players_updated);
             if players_updated {
                 self.players_dirty.store(true, Ordering::Relaxed);
                 if let Some(ref pr) = *self.player_registry.lock().unwrap() {
-                    pr.update_from_heartbeat(&info.server_id, &steam_ids);
+                    pr.update_from_heartbeat(&info.server_id, &entry.player_steam_ids);
                 }
             }
             metrics::counter!("grpc_heartbeats_total").increment(1);
