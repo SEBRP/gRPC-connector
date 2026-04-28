@@ -236,13 +236,6 @@ impl Registry {
             .collect()
     }
 
-    pub fn list_servers(&self) -> Vec<proto::ServerInfo> {
-        self.servers
-            .iter()
-            .map(|entry| entry.value().to_proto())
-            .collect()
-    }
-
     pub fn list_servers_full(&self) -> Vec<ConnectedServer> {
         self.servers
             .iter()

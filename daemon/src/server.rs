@@ -209,7 +209,7 @@ impl MultiServerService for MultiServerImpl {
         )?;
 
         let label = self.registry.label_for_session(&req.session_id);
-        let servers = self.registry.list_servers();
+        let servers = self.registry.list_servers_full();
         info!("{label} requested server list ({} servers)", servers.len());
         for s in &servers {
             debug!(
@@ -217,7 +217,8 @@ impl MultiServerService for MultiServerImpl {
                 s.hostname, s.server_address, s.server_id, s.map, s.player_count, s.max_players
             );
         }
-        Ok(Response::new(ServerListResponse { servers }))
+        let proto_servers: Vec<_> = servers.iter().map(|s| s.to_proto()).collect();
+        Ok(Response::new(ServerListResponse { servers: proto_servers }))
     }
 
     async fn get_network_players(
@@ -233,8 +234,6 @@ impl MultiServerService for MultiServerImpl {
         info!("{label} requested network players ({total} across {} servers)", servers.len());
         Ok(Response::new(NetworkPlayersResponse { servers }))
     }
-
-    // ── Routing rules ──────────────────────────────────────────
 
     async fn get_routing_rules(
         &self,

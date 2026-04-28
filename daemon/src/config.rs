@@ -38,7 +38,6 @@ pub struct ProxyConfig {
     pub startup_delay_secs: u64,
     /// Default server_id for routing when no SteamID rules match
     pub default_server: String,
-    /// Message shown to players when all servers are offline
     pub offline_message: String,
 }
 

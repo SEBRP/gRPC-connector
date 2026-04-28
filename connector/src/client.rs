@@ -430,8 +430,6 @@ impl ClientState {
         }
     }
 
-    // ── GetServerList ───────────────────────────────────
-
     pub async fn get_server_list(&mut self) {
         let (client, session_id) = match (&mut self.client, &self.session_id) {
             (Some(c), Some(s)) => (c, s.clone()),
@@ -509,8 +507,6 @@ impl ClientState {
         }
     }
 
-    // ── RequestPlayerTransfer ───────────────────────────
-
     pub async fn request_player_transfer(
         &mut self,
         steam_id_64: String,
@@ -551,8 +547,6 @@ impl ClientState {
         }
     }
 
-    // ── GetRoutingRules ───────────────────────────────────
-
     pub async fn get_routing_rules(&mut self) {
         let (client, session_id) = match (&mut self.client, &self.session_id) {
             (Some(c), Some(s)) => (c, s.clone()),
@@ -591,8 +585,6 @@ impl ClientState {
             }
         }
     }
-
-    // ── SetRoutingRules ───────────────────────────────────
 
     pub async fn set_routing_rules(&mut self, rules: Vec<RoutingRuleEntry>) {
         let (client, session_id) = match (&mut self.client, &self.session_id) {

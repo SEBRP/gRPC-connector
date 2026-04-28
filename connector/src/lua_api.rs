@@ -11,9 +11,6 @@ static PROXY_LIST_JSON: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(St
 static PROXY_LIST: LazyLock<Mutex<Vec<runtime::ProxyEntry>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// `sv_password` read once at module load time.  The password is unlikely to
-/// change while the server is running, and `GetConVar("sv_password")` is
-/// blocked in server-side Lua, so reading the cfg file once is sufficient.
 static SV_PASSWORD: LazyLock<String> = LazyLock::new(read_sv_password);
 
 static LAST_SERVER_INFO: LazyLock<Mutex<(i32, Instant)>> =
@@ -45,8 +42,6 @@ unsafe fn connect(lua: State) -> i32 {
     let tls_server_name = lua.check_string(-1).to_string();
     lua.pop();
 
-    // Pull server info directly from gmod globals instead of forcing the
-    // Lua side to pass them as arguments.
     let info = read_server_info(lua);
     let server_address = info.server_address;
     let hostname       = info.hostname;
@@ -77,10 +72,6 @@ unsafe fn disconnect(_lua: State) -> i32 {
     0
 }
 
-// ─── Lua function: MultiServer.SendEvent(hook_name, args_table) ──────────
-// args_table is serialised to a JSON array and forwarded to all other servers.
-// On receiving servers hook.Run(hook_name, source_server_id, table.unpack(args)) is called.
-
 #[lua_function]
 unsafe fn send_event(lua: State) -> i32 {
     let hook_name = lua.check_string(1).to_string();
@@ -91,8 +82,8 @@ unsafe fn send_event(lua: State) -> i32 {
     let args_json = lua.get_string(-1)
         .map(|s| s.to_string())
         .unwrap_or_else(|| "[]".to_string());
-    lua.pop(); // pop result
-    lua.pop(); // pop util table
+    lua.pop();
+    lua.pop();
 
     runtime::send_command(Command::SendEvent {
         hook_name,
@@ -108,10 +99,8 @@ unsafe fn get_server_list(_lua: State) -> i32 {
     0
 }
 
-// ─── Lua function: MultiServer.GetNetworkPlayers() ────────
 /// Returns a Lua table decoded from the last received network-player mapping.
 /// Format: `{ { server_id="main", steam_ids={"76561198...", ...} }, ... }`
-/// The total network player count can be derived from `#entry.steam_ids`.
 #[lua_function]
 unsafe fn get_network_players(lua: State) -> i32 {
     let json = NETWORK_PLAYERS_JSON.lock().unwrap().clone();
@@ -123,22 +112,16 @@ unsafe fn get_network_players(lua: State) -> i32 {
     lua.get_field(-1, lua_string!("JSONToTable"));
     lua.push_string(&json);
     lua.pcall_ignore(1, 1);
-    1 // util table below is discarded with the frame
+    1
 }
 
-// ─── Lua function: MultiServer.RequestNetworkPlayers() ───
-/// Sends an explicit RPC request to the daemon for a fresh network-player
-/// mapping.  The result is delivered via the same
-/// `GetNetworkPlayers()` cache on the next Think tick.
 #[lua_function]
 unsafe fn request_network_players(_lua: State) -> i32 {
     runtime::send_command(Command::GetNetworkPlayers);
     0
 }
 
-// ─── Lua function: MultiServer.GetConnectedServers() ───
-/// Returns a table of all servers currently registered with the daemon,
-/// decoded from the last received server-list broadcast.
+/// Returns a table of all servers currently registered with the daemon.
 #[lua_function]
 unsafe fn get_connected_servers(lua: State) -> i32 {
     let json = SERVER_LIST_JSON.lock().unwrap().clone();
@@ -149,34 +132,34 @@ unsafe fn get_connected_servers(lua: State) -> i32 {
     lua.get_global(lua_string!("util"));
     lua.get_field(-1, lua_string!("JSONToTable"));
     lua.push_string(&json);
-    lua.pcall_ignore(1, 1); // stack: [util, decoded_table]
-    1 // Lua runtime takes the top value; util below is discarded with the frame
+    lua.pcall_ignore(1, 1);
+    1
 }
 
 #[lua_function]
 unsafe fn think(lua: State) -> i32 {
     lua.get_global(lua_string!("player"));
     lua.get_field(-1, lua_string!("GetHumans"));
-    lua.pcall_ignore(0, 1);               // stack: [..., player_lib, players_list]
+    lua.pcall_ignore(0, 1);
     let list_idx = lua.get_top();
     let count = lua.len(list_idx);
     let mut current_sids: Vec<String> = Vec::with_capacity(count as usize);
     for i in 1..=count {
-        lua.raw_geti(list_idx, i);                      // push ply
-        lua.get_field(-1, lua_string!("SteamID64"));    // push method
-        lua.push_value(-2);                             // push ply as self
-        lua.pcall_ignore(1, 1);                         // call :SteamID64() → sid
+        lua.raw_geti(list_idx, i);
+        lua.get_field(-1, lua_string!("SteamID64"));
+        lua.push_value(-2);
+        lua.pcall_ignore(1, 1);
         if let Some(sid) = lua.get_string(-1) {
             let s = sid.to_string();
             if !s.is_empty() && s != "0" {
                 current_sids.push(s);
             }
         }
-        lua.pop(); // pop sid
-        lua.pop(); // pop ply
+        lua.pop();
+        lua.pop();
     }
-    lua.pop(); // pop players_list
-    lua.pop(); // pop player_lib
+    lua.pop();
+    lua.pop();
 
     current_sids.sort_unstable();
     {
@@ -188,17 +171,15 @@ unsafe fn think(lua: State) -> i32 {
         }
     }
 
-    // ── Poll bot count (throttled to ~15s) ────────────────────────────
     {
         let mut info = LAST_SERVER_INFO.lock().unwrap();
         if info.1.elapsed().as_secs() >= SERVER_INFO_POLL_SECS {
-            // player.GetBots()
             lua.get_global(lua_string!("player"));
             lua.get_field(-1, lua_string!("GetBots"));
             lua.pcall_ignore(0, 1);
             let bot_count = lua.len(lua.get_top()) as i32;
-            lua.pop(); // pop bots list
-            lua.pop(); // pop player lib
+            lua.pop();
+            lua.pop();
 
             if bot_count != info.0 {
                 info.0 = bot_count;
@@ -227,42 +208,32 @@ unsafe fn think(lua: State) -> i32 {
                 hook_name,
                 args_json,
             } => {
-                // Convert the JSON args array back to a Lua table, then call
-                // hook.Run(hook_name, source_server_id, table.unpack(args))
-                // We push all args individually so GMod hooks receive them as varargs.
-
-                // 1. Decode args_json → Lua table via util.JSONToTable
                 lua.get_global(lua_string!("util"));
                 lua.get_field(-1, lua_string!("JSONToTable"));
                 lua.push_string(&args_json);
-                lua.pcall_ignore(1, 1); // stack: util, args_table_or_nil
+                lua.pcall_ignore(1, 1);
                 let args_table_idx = lua.get_top();
                 let has_args = lua.is_table(args_table_idx);
 
-                // 2. Count args if we have them
                 let arg_count = if has_args {
                     lua.len(args_table_idx)
                 } else {
                     0
                 };
 
-                // 3. hook.Run(hook_name, source_server_id, arg1, arg2, ...)
                 lua.get_global(lua_string!("hook"));
                 lua.get_field(-1, lua_string!("Run"));
                 lua.push_string(&hook_name);
                 lua.push_string(&source_server_id);
 
-                // Push each arg from the table
                 for i in 1..=arg_count {
                     lua.raw_geti(args_table_idx, i);
                 }
 
                 lua.pcall_ignore(2 + arg_count, 0);
-                lua.pop(); // pop hook table
-
-                // Clean up args_table and util table from stack
-                lua.pop(); // args_table
-                lua.pop(); // util table
+                lua.pop();
+                lua.pop();
+                lua.pop();
             }
             Response::NetworkPlayers { entries } => {
                 if let Ok(json) = serde_json::to_string(&entries) {
@@ -279,20 +250,18 @@ unsafe fn think(lua: State) -> i32 {
                 if let Ok(json) = serde_json::to_string(&rules) {
                     *ROUTING_RULES_JSON.lock().unwrap() = json.clone();
 
-                    // Fire hook.Run("MultiServer_RoutingRules", rules_table)
                     lua.get_global(lua_string!("hook"));
                     lua.get_field(-1, lua_string!("Run"));
                     lua.push_string("MultiServer_RoutingRules");
 
-                    // Decode JSON → Lua table
                     lua.get_global(lua_string!("util"));
                     lua.get_field(-1, lua_string!("JSONToTable"));
                     lua.push_string(&json);
-                    lua.pcall_ignore(1, 1); // stack: hook, Run, "MultiServer_RoutingRules", util, rules_table
-                    lua.remove(-2); // remove util — stack: hook, Run, "MultiServer_RoutingRules", rules_table
+                    lua.pcall_ignore(1, 1);
+                    lua.remove(-2);
 
-                    lua.pcall_ignore(2, 0); // hook.Run("MultiServer_RoutingRules", rules_table)
-                    lua.pop(); // pop hook table
+                    lua.pcall_ignore(2, 0);
+                    lua.pop();
                 }
             }
             Response::ProxyList { proxies } => {
@@ -302,14 +271,13 @@ unsafe fn think(lua: State) -> i32 {
                 *PROXY_LIST.lock().unwrap() = proxies;
             }
             Response::TransferResult { accepted, error } => {
-                // Fire hook.Run("MultiServer_TransferResult", accepted, error)
                 lua.get_global(lua_string!("hook"));
                 lua.get_field(-1, lua_string!("Run"));
                 lua.push_string("MultiServer_TransferResult");
                 lua.push_boolean(accepted);
                 lua.push_string(&error);
                 lua.pcall_ignore(3, 0);
-                lua.pop(); // pop hook table
+                lua.pop();
             }
             Response::Error { context, message } => {
                 crate::output::error(&context, &message);
@@ -437,8 +405,8 @@ unsafe fn set_routing_rules(lua: State) -> i32 {
     let json = lua.get_string(-1)
         .map(|s| s.to_string())
         .unwrap_or_else(|| "[]".to_string());
-    lua.pop(); // pop result
-    lua.pop(); // pop util table
+    lua.pop();
+    lua.pop();
 
     let rules: Vec<runtime::RoutingRuleEntry> =
         serde_json::from_str(&json).unwrap_or_default();
@@ -475,8 +443,8 @@ unsafe fn call_global_string(lua: State, lib: &str, func: &str) -> String {
     lua.get_field(-1, fn_c.as_ptr());
     lua.pcall_ignore(0, 1);
     let s = lua.get_string(-1).map(|s| s.to_string()).unwrap_or_default();
-    lua.pop(); // result
-    lua.pop(); // lib
+    lua.pop();
+    lua.pop();
     s
 }
 
@@ -488,8 +456,8 @@ unsafe fn call_global_int(lua: State, lib: &str, func: &str) -> i32 {
     lua.get_field(-1, fn_c.as_ptr());
     lua.pcall_ignore(0, 1);
     let n = lua.to_integer(-1) as i32;
-    lua.pop(); // result
-    lua.pop(); // lib
+    lua.pop();
+    lua.pop();
     n
 }
 
@@ -504,17 +472,13 @@ unsafe fn call_bare_global_string(lua: State, func: &str) -> String {
 }
 
 /// Read `sv_password` from `garrysmod/cfg/server.cfg`.
-///
-/// `GetConVar("sv_password")` is blocked server-side in GMod Lua, so we parse
-/// the cfg file directly.  Returns an empty string if the file is unreadable or
-/// the convar is not set.
+/// `GetConVar("sv_password")` is blocked server-side in GMod Lua, so we parse the cfg file directly.
 fn read_sv_password() -> String {
     let Ok(contents) = std::fs::read_to_string("garrysmod/cfg/server.cfg") else {
         return String::new();
     };
     for line in contents.lines() {
         let line = line.trim();
-        // Match: sv_password "value"  or  sv_password value
         if let Some(rest) = line.strip_prefix("sv_password") {
             let value = rest.trim().trim_matches('"');
             return value.to_string();
@@ -579,7 +543,7 @@ pub unsafe fn register(lua: State) {
     lua.push_string("MultiServer_PollResponses");
     lua.push_function(think);
     lua.pcall_ignore(3, 0);
-    lua.pop(); // pop hook table
+    lua.pop();
 }
 
 pub unsafe fn unregister(lua: State) {

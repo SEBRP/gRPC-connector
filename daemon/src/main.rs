@@ -72,7 +72,6 @@ async fn main() -> Result<()> {
     let player_registry = PlayerRegistry::new();
     registry.set_player_registry(player_registry.clone());
 
-    // Periodic TTL sweep for routing rules — broadcast updates when rules expire.
     {
         let proxy_reg = proxy_registry.clone();
         routing_store::spawn_ttl_sweep(
@@ -112,11 +111,7 @@ async fn main() -> Result<()> {
                         server.hostname, server.server_address, server.server_id
                     );
                 }
-                // Sweep players not seen for 2× heartbeat interval.
                 player_reg.reap_stale(heartbeat_timeout * 2);
-                // Purge stale proxy client entries whose SteamIDs are no longer
-                // in the player registry (handles lost disconnect reports and
-                // pre-handshake disconnects where steam_id was never known).
                 proxy_reg.cleanup_stale_clients(&player_reg.live_steam_ids());
             }
         });
@@ -155,7 +150,6 @@ async fn main() -> Result<()> {
         }
     });
 
-    // ── Proxy gRPC listener (separate port, same mTLS CA) ──
     let proxy_listen_addr = config.proxy.listen_addr.parse()?;
     info!("Starting proxy gRPC server on {proxy_listen_addr}");
 
@@ -177,7 +171,6 @@ async fn main() -> Result<()> {
         }
     });
 
-    // ── Startup delay — wait before sending full config to proxies ──
     {
         let proxy_registry = proxy_registry.clone();
         let delay_secs = config.proxy.startup_delay_secs;
@@ -188,10 +181,6 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Only start the TUI when there is an actual TTY attached (e.g. `docker attach`
-    // or a local terminal).  In headless / detached-container environments there is
-    // no TTY and ratatui would panic, so we fall back to plain log output and just
-    // park the task until Ctrl-C.
     if is_tty {
         tui::run(registry, proxy_registry, routing_store, player_registry, log_buffer).await?;
     } else {
