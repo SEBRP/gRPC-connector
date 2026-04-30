@@ -474,14 +474,17 @@ unsafe fn call_bare_global_string(lua: State, func: &str) -> String {
 /// Read `sv_password` from `garrysmod/cfg/server.cfg`.
 /// `GetConVar("sv_password")` is blocked server-side in GMod Lua, so we parse the cfg file directly.
 fn read_sv_password() -> String {
-    let Ok(contents) = std::fs::read_to_string("garrysmod/cfg/server.cfg") else {
-        return String::new();
-    };
-    for line in contents.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("sv_password") {
-            let value = rest.trim().trim_matches('"');
-            return value.to_string();
+    let cfg_files = ["garrysmod/cfg/server.cfg", "garrysmod/cfg/autoexec.cfg"];
+    for path in cfg_files {
+        let Ok(contents) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in contents.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("sv_password") {
+                let value = rest.trim().trim_matches('"');
+                return value.to_string();
+            }
         }
     }
     String::new()
