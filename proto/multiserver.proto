@@ -4,8 +4,6 @@ package multiserver;
 
 import "google/protobuf/empty.proto";
 
-// ─── Core messages ────────────────────────────────────────
-
 message ServerInfo {
   string server_id      = 1;
   string server_address = 2;
@@ -18,12 +16,7 @@ message ServerInfo {
   string password       = 9;
 }
 
-// ─── Register ─────────────────────────────────────────────
-
-message RegisterRequest {
-  // server_token removed — authentication is done via mTLS client certificate (CN = server_id)
-  ServerInfo server_info = 2;
-}
+message RegisterRequest  { ServerInfo server_info = 1; }
 
 message RegisterResponse {
   string session_id    = 1;
@@ -31,30 +24,18 @@ message RegisterResponse {
   string error_message = 3;
 }
 
-// ─── Unregister ───────────────────────────────────────────
-
-message UnregisterRequest {
-  string session_id = 1;
-}
-
-// ─── Heartbeat ────────────────────────────────────────────
+message UnregisterRequest { string session_id = 1; }
 
 message HeartbeatRequest {
-  string     session_id         = 1;
-  ServerInfo server_info        = 2;
-  // Only valid when players_updated = true.  Connector only sends this when
-  // the list has changed since the previous heartbeat to save bandwidth.
-  repeated string player_steam_ids = 3;
+  string          session_id       = 1;
+  ServerInfo      server_info      = 2;
+  repeated string player_steam_ids = 3; // only valid when players_updated = true
   bool            players_updated  = 4;
 }
 
-message HeartbeatResponse {
-  bool acknowledged = 1;
-}
+message HeartbeatResponse { bool acknowledged = 1; }
 
-// ─── Events ───────────────────────────────────────────────
-
-// A named hook event broadcast from one server to all others.
+// Named hook event broadcast from one server to all others.
 message ServerEvent {
   string source_server_id = 1; // set by daemon from the sender's session
   string hook_name        = 2; // GMod hook name to fire on receivers
@@ -62,73 +43,46 @@ message ServerEvent {
 }
 
 message SendEventRequest {
-  string session_id = 1; // sender's session, used by daemon to exclude them
+  string session_id = 1; // sender is excluded from fan-out
   string hook_name  = 2;
   string args_json  = 3;
 }
 
-// ─── Subscribe ────────────────────────────────────────────
+message SubscribeRequest     { string session_id = 1; }
 
-message SubscribeRequest {
-  string session_id = 1;
-}
+message ServerListRequest    { string session_id = 1; }
 
-// ─── Query ────────────────────────────────────────────────
+message ServerListResponse   { repeated ServerInfo servers = 1; }
 
-message ServerListRequest {
-  string session_id = 1;
-}
+message NetworkPlayersRequest  { string session_id = 1; }
 
-message ServerListResponse {
-  repeated ServerInfo servers = 1;
-}
+message NetworkPlayersResponse { repeated NetworkPlayersEntry servers = 1; }
 
-// ─── Network Player List ──────────────────────────────────
-
-// All players on a single server, grouped by server.
 message NetworkPlayersEntry {
   string          server_id = 1;
   repeated string steam_ids = 2;
 }
 
-message NetworkPlayersRequest {
-  string session_id = 1;
-}
-
-message NetworkPlayersResponse {
-  repeated NetworkPlayersEntry servers = 1;
-}
-
-// ─── Service ──────────────────────────────────────────────
-
-// ─── Routing rules ────────────────────────────────────────
-
 message GameRoutingRule {
   string steam_id_64      = 1;
   string target_server_id = 2;
   int32  priority         = 3;
-  int64  ttl_seconds      = 4;  // 0 = permanent
+  int64  ttl_seconds      = 4; // 0 = permanent
 }
 
-message GetRoutingRulesRequest {
-  string session_id = 1;
-}
+message GetRoutingRulesRequest  { string session_id = 1; }
 
-message GetRoutingRulesResponse {
-  repeated GameRoutingRule rules = 1;
-}
+message GetRoutingRulesResponse { repeated GameRoutingRule rules = 1; }
 
 message SetRoutingRulesRequest {
-  string session_id            = 1;
-  repeated GameRoutingRule rules = 2;  // full replace — last writer wins
+  string                   session_id = 1;
+  repeated GameRoutingRule rules      = 2; // full replace — last writer wins
 }
 
-// ─── Player transfer ──────────────────────────────────────
-
 message PlayerTransferRequest {
-  string session_id          = 1;
-  string player_steam_id_64  = 2;
-  string target_server_id    = 3;
+  string session_id         = 1;
+  string player_steam_id_64 = 2;
+  string target_server_id   = 3;
 }
 
 message PlayerTransferResponse {
@@ -136,28 +90,20 @@ message PlayerTransferResponse {
   string error    = 2;
 }
 
-// ─── Service ──────────────────────────────────────────────
-
 service MultiServerService {
-  // Lifecycle
   rpc Register   (RegisterRequest)   returns (RegisterResponse);
   rpc Unregister (UnregisterRequest) returns (google.protobuf.Empty);
 
-  // Keep-alive
   rpc Heartbeat  (HeartbeatRequest)  returns (HeartbeatResponse);
 
-  // Events — sender is excluded from fan-out
   rpc SendEvent  (SendEventRequest)  returns (google.protobuf.Empty);
   rpc Subscribe  (SubscribeRequest)  returns (stream ServerEvent);
 
-  // Query
   rpc GetServerList     (ServerListRequest)     returns (ServerListResponse);
   rpc GetNetworkPlayers (NetworkPlayersRequest) returns (NetworkPlayersResponse);
 
-  // Routing rules (full replace semantics)
   rpc GetRoutingRules (GetRoutingRulesRequest) returns (GetRoutingRulesResponse);
   rpc SetRoutingRules (SetRoutingRulesRequest) returns (google.protobuf.Empty);
 
-  // Daemon-initiated player transfer
   rpc RequestPlayerTransfer (PlayerTransferRequest) returns (PlayerTransferResponse);
 }

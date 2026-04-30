@@ -1,20 +1,11 @@
-# Multi Server gRPC Connector
+# connector
 
-gRPC-based connector between game servers, the daemon, and the proxy. The daemon is the single source of truth for server config, health, routing rules, and player metadata.
+gRPC-based connector between GMod game servers, the daemon, and the proxy. The daemon is the single source of truth for server config, health, routing rules, and player metadata.
 
-## Lua API
+## Structure
 
-```lua
-MultiServer.TransferPlayer(steam_id_64, target_server_id)
-MultiServer.GetRoutingRules()
-MultiServer.SetRoutingRules(rules_table)
-MultiServer.GetPlayerRealIP(steam_id_64)
-
--- Proxy-aware rejection helpers (use in CheckPassword)
-MultiServer.GetProxyList()              -- table: { { proxy_id, address }, ... }
-MultiServer.GetDirectConnectMessage()   -- string: rejection message with proxy addresses filled in
-```
-
-## Definition
-
-- All gmod servers will always start with 128 slots
+| Path | Description |
+| --- | --- |
+| [`connector/`](connector/) | GMod binary module (`sebrp_multiserver`) — Lua API, build targets: [connector/README.md](connector/README.md) |
+| [`daemon/`](daemon/) | Standalone gRPC daemon — registry, routing, proxy service, TUI |
+| [`gmod-addon/`](gmod-addon/) | Lua addon — connects the module, handles events, rejects direct connections |
