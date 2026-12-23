@@ -28,9 +28,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure git credentials
-        run: git config --global url."https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
-
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib
 
@@ -82,9 +79,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure git credentials
-        run: git config --global url."https://x-access-token:${{ secrets.PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
-
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
         with:
@@ -128,7 +122,7 @@ jobs:
       - name: Fetch proxy.proto from server-proxy repo
         run: |
           mkdir -p server-proxy-proto
-          curl -fsSL -H "Authorization: token ${{ secrets.PRIVATE_TOKEN }}" \
+          curl -fsSL \
             "https://raw.githubusercontent.com/SEBRP/proxy/refs/heads/main/proto/proxy.proto" \
             -o server-proxy-proto/proxy.proto
 
@@ -154,8 +148,6 @@ jobs:
           tags: |
             ghcr.io/sebrp/multiserver-daemon:latest
             ghcr.io/sebrp/multiserver-daemon:${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          secrets: |
-            git_token=${{ secrets.PRIVATE_TOKEN }}
 
       - name: Upload config to release
         uses: softprops/action-gh-release@v2
